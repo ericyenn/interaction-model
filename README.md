@@ -26,8 +26,7 @@ Needs Python 3.13 and a Tinker API key (https://thinkingmachines.ai/tinker).
 ## Pipeline (about 2k decision points, 2.5k SFT examples)
     # data/drafts/*.jsonl: 645 hand-written drafts with tagged triggers, labels and reply texts
     python gen_streams.py            # drafts -> typing streams + decision points -> data/decisions.jsonl (offline)
-    # labels + integrate/respond texts are authored in the drafts (by Claude), so no labeling step
-    # optional audit: python label.py --out data/labeled.jsonl && python review.py
+    # labels + integrate/respond texts are authored in the drafts (by Claude), so there is no teacher-labeling step
     python build_sft.py              # + general chat data at 2:1         -> data/sft_train.jsonl / sft_eval.jsonl
     python eval_sft.py --base        # baseline
     python train_sft.py              # LoRA SFT                            -> runs/sft/
@@ -43,10 +42,12 @@ Needs Python 3.13 and a Tinker API key (https://thinkingmachines.ai/tinker).
 ## Files
 - schema.py: event serialization, action schema, system prompt, action parser
 - data/drafts/: source text + labels per scenario (lookup, mark, quoted, respond, plain)
+- data/drafts_eval/, data/style_refs/: hard eval drafts and the real-text style references behind them
 - gen_streams.py: chunking, timing, typos, pauses, tool events, decision points
 - tinker_utils.py: renderer + batched greedy sampling
-- label.py / review.py: teacher relabeling + manual review
 - build_sft.py / train_sft.py / eval_sft.py: data mixing, training, evaluation
+- fetch_style_refs.py: one-off download of the style references
+- results/: SFT run logs, metrics and eval predictions
 
 ## Scaling up later
 Add more drafts (about 600-700 gets you roughly 2k decision points, the post's size). `--repeats` reuses drafts

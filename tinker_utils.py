@@ -1,4 +1,4 @@
-"""Small helpers around Tinker sampling shared by label.py and eval_sft.py."""
+"""Small helpers around Tinker sampling used by eval_sft.py."""
 
 from __future__ import annotations
 

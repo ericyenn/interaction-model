@@ -1,4 +1,4 @@
-"""Turn reviewed labels into SFT chat data, mixed with general assistant data.
+"""Turn decision points into SFT chat data, mixed with general assistant data.
 
 The post mixes interaction decisions with general assistant data at ~2:1. It doesn't say
 which side is bigger; we default to 2 interaction : 1 general (--ratio 2.0) so the model
@@ -31,14 +31,10 @@ def main() -> None:
     args = ap.parse_args()
 
     rows = [json.loads(line) for line in open(args.inp)]
-    pending = sum(r["review"] == "pending" for r in rows)
-    if pending:
-        print(f"WARNING: {pending} rows still pending review; they are excluded. Run review.py.")
-    rows = [r for r in rows if r["review"] != "pending" and r["final_action"]]
 
     train, evals = [], []
     for r in rows:
-        msgs = build_messages(r["prompt"]) + [{"role": "assistant", "content": format_action(r["final_action"])}]
+        msgs = build_messages(r["prompt"]) + [{"role": "assistant", "content": format_action(r["action"])}]
         ex = {"id": r["id"], "kind": "interaction", "tag": r["tag"], "messages": msgs}
         (evals if r["split"] == "eval" else train).append(ex)
 

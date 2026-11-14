@@ -1,10 +1,9 @@
 """Turn hand-written drafts into typing streams and decision points (no API calls).
 
-Each draft in data/drafts.jsonl says where its triggers are (fact need, entities to mark,
-question to the assistant). This script simulates a user typing it in 2-6 word chunks with
-pauses, typo revisions and tool results, and records *decision points* with a heuristic
-"scaffold" action. Scaffold actions are NOT the training labels; the teacher relabels every
-decision point in label.py. They exist so review.py can flag disagreements.
+Each draft in data/drafts/*.jsonl says where its triggers are (fact need, entities to mark,
+question to the assistant) and carries the authored reply texts. This script simulates a
+user typing it in 2-6 word chunks with pauses, typo revisions and tool results, and records
+*decision points*, each labeled with the gold action implied by the draft.
 
 Draft formats (one JSON object per line):
     lookup:  before, need, query, answer, supply, after, integrate
@@ -93,7 +92,7 @@ class Episode:
             "scenario": self.scenario,
             "tag": tag,
             "prompt": render_stream(self.events, self.prior),
-            "scaffold_action": action,
+            "action": action,
         })
         if action["action"] != "idle":
             # Assume the assistant took it, so later decision points see it in the stream.
@@ -240,8 +239,8 @@ class HardEpisode(Episode):
                     done = u
                     n = min(n, len(group) + self.rng.randint(0, 3))
             in_entity = any(u[1] is not None for u in group)
-            self.type_chunk(" ".join(u[0] for u in group), typo_ok=not in_entity)
             text = " ".join(u[0] for u in group)
+            self.type_chunk(text, typo_ok=not in_entity)
             before, quotes_seen = quotes_seen, quotes_seen + sum(text.count(q) for q in QUOTE_CHARS)
             mid_entity = i < len(units) and units[i][1] is not None and units[i][1] == group[-1][1]
             if done is not None:
@@ -362,9 +361,7 @@ def main() -> None:
             n_eps += 1
             split = "eval" if i in eval_drafts else "train"
             for j, dec in enumerate(ep.decisions):
-                # Labels are authored with the drafts, so they are final; label.py can audit them.
-                rows.append({"id": f"{ep.id}_d{j}", "split": split, "draft": i, **dec,
-                             "final_action": dec["scaffold_action"], "review": "authored"})
+                rows.append({"id": f"{ep.id}_d{j}", "split": split, "draft": i, **dec})
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -372,9 +369,9 @@ def main() -> None:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
-    acts = Counter(r["scaffold_action"]["action"] for r in rows)
+    acts = Counter(r["action"]["action"] for r in rows)
     print(f"wrote {len(rows)} decision points from {n_eps} episodes ({len(drafts)} drafts) -> {out}")
-    print("scaffold actions:", dict(acts), f"(idle {acts['idle'] / len(rows):.0%})")
+    print("actions:", dict(acts), f"(idle {acts['idle'] / len(rows):.0%})")
     print("splits:", dict(Counter(r["split"] for r in rows)))
     print("eval scenarios:", dict(Counter(r["scenario"] for r in rows if r["split"] == "eval")))
 
