@@ -1,0 +1,13 @@
+{
+  "train": "data/sft_train.jsonl",
+  "eval": "data/sft_eval.jsonl",
+  "model": "Qwen/Qwen3.6-35B-A3B",
+  "log_path": "runs/sft",
+  "rank": 32,
+  "lr": 0.0003,
+  "epochs": 2,
+  "batch_size": 32,
+  "max_length": 4096,
+  "seed": 0,
+  "save_every": 40
+}

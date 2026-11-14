@@ -1,0 +1,5 @@
+# Python 3.13
+tinker==0.39.0
+tinker_cookbook @ git+https://github.com/thinking-machines-lab/tinker-cookbook.git@8486b8df2fc32e9713cf96dd5f75d43c7ef70a17
+datasets==5.2.0
+python-dotenv==1.2.4

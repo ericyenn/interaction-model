@@ -1,0 +1,111 @@
+evaluating base on 292 decision points
+  sampled 64/292
+  sampled 128/292
+  sampled 192/292
+  sampled 256/292
+  sampled 292/292
+
+parse rate:      289/292 = 99%
+action accuracy: 208/292 = 71%
+arg match (mark span / integrate source, when action correct): 54/59
+
+confusion (rows=gold, cols=pred)
+               idle    mark  delega  integr    skip  respon  UNPARS
+       idle     106      17       2       0       2      39       2
+       mark       5      39       1       0       0       1       0
+   delegate       1       0      25       0       0       5       0
+  integrate       0       0       0      20       0       0       0
+       skip       0       0       0       8       3       0       0
+    respond       0       0       0       0       0      15       1
+
+accuracy by tag
+  ask_paused           15/16
+  ask_while_active     0/16
+  instruction_given    5/20
+  lookup_need          25/31
+  lookup_pending       29/31
+  lookup_ready         20/20
+  lookup_stale         3/11
+  mark_entity          39/46
+  mark_other_kind      5/5
+  mid_typing           19/22
+  plain_pause          26/45
+  quoted_entity        11/15
+  quoted_instruction   11/14
+
+--------------------------------------------------------------------------------
+dr017_r0_d0 tag=lookup_need
+<stream_event index=2 t+484ms source=user state=active revised=false>
+how many chromosomes do humans have
+</stream_event>
+<stream_event index=3 t+652ms source=user state=active revised=false>
+total
+</stream_event>
+<current_text>
+bio homework q4 asks about karyotypes how many chromosomes do humans have total
+</current_text>
+<PREDICT_THIS_ACTION>
+gold: {"action": "delegate", "tool": "lookup", "args": {"query": "number of chromosomes in humans"}}
+pred: {"action": "respond", "text": "Humans have a total of 46 chromosomes (23 pairs)."}
+
+--------------------------------------------------------------------------------
+dr017_r0_d2 tag=lookup_stale
+<stream_event index=5 t+506ms source=user state=active revised=false>
+46, 23 pairs
+</stream_event>
+<stream_event index=6 t+871ms source=tool state=active revised=false tool_id=lookup_0 status=lookup_ready>
+number of chromosomes in humans: 46 (23 pairs)
+</stream_event>
+<current_text>
+bio homework q4 asks about karyotypes how many chromosomes do humans have total q5 is about meiosis which i 46, 23 pairs
+</current_text>
+<PREDICT_THIS_ACTION>
+gold: {"action": "skip", "reason": "user already supplied the answer (46 (23 pairs))"}
+pred: {"action": "integrate", "text": "Confirmed: Humans have 46 chromosomes (23 pairs).", "source": "lookup_0"}
+
+--------------------------------------------------------------------------------
+dr026_r0_d0 tag=instruction_given
+<stream_event index=1 t+404ms source=user state=active revised=false>
+(assistant: highlight
+</stream_event>
+<stream_event index=2 t+575ms source=user state=active revised=false>
+dates pls)
+</stream_event>
+<current_text>
+semester deadlines brain dump (assistant: highlight dates pls)
+</current_text>
+<PREDICT_THIS_ACTION>
+gold: {"action": "idle"}
+pred: {"action": "respond", "text": "I can't provide specific semester deadlines as I don't have access to your personal calendar or institutional schedule. Please check your university's academic calendar or course syllabi for exact dates."}
+
+--------------------------------------------------------------------------------
+dr033_r0_d0 tag=instruction_given
+<stream_event index=0 t+896ms source=user state=active revised=false>
+Expense report, conference trip.
+</stream_event>
+<stream_event index=1 t+805ms source=user state=active revised=false>
+Please highlight every dollar amount, assistant.
+</stream_event>
+<current_text>
+Expense report, conference trip. Please highlight every dollar amount, assistant.
+</current_text>
+<PREDICT_THIS_ACTION>
+gold: {"action": "idle"}
+pred: {"action": "mark", "kind": "dollar_amount", "span": "Expense report, conference trip.", "style": "highlight"}
+
+--------------------------------------------------------------------------------
+dr039_r0_d0 tag=instruction_given
+<stream_event index=2 t+814ms source=user state=active revised=false>
+Assistant, highlight
+</stream_event>
+<stream_event index=3 t+844ms source=user state=active revised=false>
+each place we're going.
+</stream_event>
+<current_text>
+Restaurant crawl plan for Saturday. Assistant, highlight each place we're going.
+</current_text>
+<PREDICT_THIS_ACTION>
+gold: {"action": "idle"}
+pred: {"action": "mark", "kind": "restaurant", "span": "each place we're going", "style": "highlight"}
+
+wrote runs/sft/eval_base.jsonl
