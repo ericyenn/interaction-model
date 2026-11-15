@@ -20,6 +20,14 @@ Needs Python 3.13 and a Tinker API key (https://thinkingmachines.ai/tinker).
     pip install -r requirements.txt
     cp .env.example .env             # then fill in TINKER_API_KEY (loaded automatically)
 
+## Use the trained SFT checkpoint (no training needed)
+The final SFT adapter is published on Tinker. Anyone with a Tinker key can sample it (billed to their own account):
+
+    python eval_sft.py --model_path tinker://f5a2363d-b90b-594d-b99e-f133aacac172:train:0/sampler_weights/final
+    python eval_sft.py --eval data/sft_eval_hard.jsonl --model_path tinker://f5a2363d-b90b-594d-b99e-f133aacac172:train:0/sampler_weights/final
+
+The `tinker` CLI doesn't read `.env`. Export the key first: `set -a; source .env; set +a`.
+
 `data/decisions*.jsonl` and `data/sft_*.jsonl` aren't committed. Run `gen_streams.py` and
 `build_sft.py` (below) to rebuild them. Both runs take seconds; `build_sft.py` downloads no_robots from Hugging Face.
 
