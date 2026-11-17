@@ -380,3 +380,32 @@ def test_an_answer_that_is_not_an_action_records_nothing_like_a_failed_live_deci
     s = snaps((0.0, 'alpha beta ', True), (10.0, 'alpha beta gamma ', True))
     sr = stepped([{'action': 'invalid', 'raw': 'x'}], s)
     assert len(sr.points) == 2 and all('<assistant_action' not in p.stream_text for p in sr.points)
+
+
+def test_a_restart_keeps_the_prior_mark_and_the_tool_event_in_the_next_point():
+    tools = [ToolScript('egypt', 'capital of Egypt: Cairo', delay_s=1.0)]
+    s = snaps((0.0, 'alpha beta ', False), (10.0, 'alpha beta gamma ', False), (30.0, 'ALPHA beta gamma ', False))
+    # chunk -> mark beta; its follow-up -> delegate; the tool result -> idle; a new chunk; then the early edit restarts
+    sr = stepped([MARK2, DELEGATE, IDLE, IDLE, IDLE], s, tools=tools)
+    assert [p.trigger for p in sr.points] == ['pause', 'followup', 'tool', 'pause', 'restart']
+    last = sr.points[-1].stream_text
+    assert sr._sb.restarts == 1
+    i_text, i_mark, i_tool = last.index('ALPHA beta gamma'), last.index('"spans": ["beta"]'), last.index('lookup_0')
+    assert i_text < i_mark < i_tool
+    assert '<assistant_action after=0>' in last and 'lookup_ready' in last
+    assert '"tool": "lookup"' in last  # the delegate line is carried too
+
+
+def test_a_restart_drops_a_carried_mark_whose_word_was_edited_away():
+    s = snaps((0.0, 'alpha beta ', False), (10.0, 'alpha beta gamma ', False), (30.0, 'alpha BETX gamma ', False))
+    sr = stepped([MARK2], s)
+    assert sr._sb.restarts == 1
+    assert '<assistant_action' not in sr.points[-1].stream_text
+    assert [p.trigger for p in sr.points][-1] == 'restart'
+
+
+def test_followups_reset_on_a_restart_as_before_carry():
+    s = snaps((0.0, 'alpha beta ', True), (10.0, 'alpha beta gamma ', True), (30.0, 'ALPHA beta gamma ', True))
+    sr = stepped([MARK2] * 12, s)
+    assert sr._sb.restarts == 1
+    assert [p.trigger for p in sr.points].count('followup') == 3 * FOLLOWUP_CAP

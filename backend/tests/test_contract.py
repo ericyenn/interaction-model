@@ -188,10 +188,10 @@ def test_observe_stamps_the_paused_event_with_pause_at():
 
 def test_rules_revision_is_part_of_the_fingerprint(monkeypatch):
     # The render rule for prior actions changed (kept on trim), so the old fingerprint is retired.
-    assert contract.RULES_REVISION == 3
+    assert contract.RULES_REVISION == 4  # 4: a restart keeps tool events and prior actions
     first = contract_fingerprint()
     assert first != 'aca7ee9f2bf6f084023eff2e95aba8925a21209dcb8c300c5a5ed8cfd62a16c9'
-    monkeypatch.setattr(contract, 'RULES_REVISION', 4)
+    monkeypatch.setattr(contract, 'RULES_REVISION', 5)
     assert contract_fingerprint() != first
 
 
@@ -301,7 +301,7 @@ def test_v20_recompute_matches_the_recorded_hash():
 
 def test_v21_contract_constants_and_fingerprint():
     assert contract.CONTRACT_VERSION == 'v2.1'
-    assert contract.RULES_REVISION == 3
+    assert contract.RULES_REVISION == 4
     assert contract.FOLLOWUP_CAP == 2
     old_v20 = v20_fingerprint()
     first = contract_fingerprint()

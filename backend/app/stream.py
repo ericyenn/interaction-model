@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from .contract import PIN_FIRST_EVENTS, whole_words
 from .model_schema import PREDICT_MARKER, Event, PriorAction, current_text, format_action, render_event
-from .schema import normalize_mark, render_prior_mark
+from .schema import assign_occurrences, mark_spans, normalize_mark, render_prior_mark
 
 TOO_LONG = 'Document is longer than the model prompt limit'
 
@@ -74,7 +74,7 @@ class StreamBuilder:
 
     @property
     def prior_actions(self) -> list[dict[str, Any]]:
-        """The recorded prior actions since the last restart, oldest first."""
+        """The recorded prior actions (a restart carries the surviving ones), oldest first."""
         return [p.action for p in self._prior]
 
     @property
@@ -94,13 +94,54 @@ class StreamBuilder:
         return event
 
     def _restart(self, text: str, at: float | None = None) -> None:
+        """Start over from the full text, keeping the assistant's history (see `_carry`)."""
         self._restarts += 1
+        tools = [e for e in self._events if e.source == 'tool']
+        prior = self._prior
         self._events = []
         self._prior = []
         self._text = ''
         self._chunk_start = 0
         self._last_t = None
         self._append(text, at)
+        if self._events:  # a cleared (or blank) box is a fresh slate
+            self._carry(text, tools, prior)
+
+    def _carry(self, text: str, tools: list[Event], prior: list[PriorAction]) -> None:
+        """Re-attach the tool events and prior actions of the stream that was just dropped.
+
+        Tool events follow event 0 in their original order (gap 0). A prior action goes where it
+        is causal: marks, delegates and responds after event 0; an integrate after the tool event it
+        names (event 0 if that event is gone); a skip after the last carried tool event. Marks
+        keep only the spans that still get an occurrence of the new text, by the app's rule.
+        """
+        new_index: dict[str | None, int] = {}
+        for e in tools:
+            self._events.append(Event(index=len(self._events), t_ms=0, source='tool', state=e.state,
+                                      revised=e.revised, text=e.text, tool_id=e.tool_id, status=e.status))
+            new_index[e.tool_id] = len(self._events) - 1
+        last_tool = len(self._events) - 1 if tools else 0
+        taken: list[tuple[int, int]] = []
+        for p in prior:
+            action = p.action
+            kind = action.get('action')
+            if kind == 'mark':
+                action = normalize_mark(action)
+                spans = mark_spans(action)
+                placed = assign_occurrences(text, taken, spans)
+                kept = [(sp, r) for sp, r in zip(spans, placed) if r is not None]
+                if not kept:
+                    continue
+                taken.extend(r for _, r in kept)
+                action = {**action, 'spans': [sp for sp, _ in kept]}
+                after = 0
+            elif kind == 'integrate':
+                after = new_index.get(action.get('source'), 0)
+            elif kind == 'skip':
+                after = last_tool
+            else:
+                after = 0
+            self._prior.append(PriorAction(after_index=after, action=action))
 
     def _append(self, text: str, at: float | None = None) -> None:
         suffix = text[len(self._text):]

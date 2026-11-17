@@ -313,3 +313,140 @@ def test_marks_render_by_prompt_version_and_old_span_form_loads():
     restored = StreamBuilder.from_json(data)
     assert restored.to_json()['prior'][0]['action']['spans'] == ['um']
     assert '"spans": ["um"]' in restored.render(10_000)[0]
+
+
+# --- a restart keeps the assistant's history (tool events, prior actions; marks filtered) ----
+
+def mark(*spans, kind='word'):
+    return {'action': 'mark', 'kind': kind, 'spans': list(spans), 'style': 'highlight'}
+
+
+def seed(sb, text, typing=False):
+    """Observe `text` as two chunks (its first word, then the rest) so an edit of the first word restarts."""
+    first = text.split(' ', 1)[0] + ' '
+    sb.observe(first, True)
+    sb.observe(text, typing)
+
+
+def after(sb):
+    return [(p['after_index'], p['action']['action']) for p in sb.to_json()['prior']]
+
+
+def history_stream(text='alpha beta gamma delta '):
+    sb, _ = builder()
+    seed(sb, text)
+    sb.add_tool_result('lookup_0', 'capital of Egypt: Cairo', 'lookup_ready')
+    sb.record_action(mark('beta'))
+    return sb
+
+
+def test_restart_keeps_tool_events_in_order_after_the_new_full_text():
+    sb, _ = builder()
+    seed(sb, 'alpha beta gamma ')
+    sb.add_tool_result('lookup_0', 'one', 'lookup_ready')
+    sb.add_tool_result('lookup_1', 'two', 'lookup_failed')
+    sb.observe('ALPHA beta gamma ', False)
+    assert sb.restarts == 1
+    evs = [e for e in sb.to_json()['events']]
+    assert [(e['index'], e['source']) for e in evs[:3]] == [(0, 'user'), (1, 'tool'), (2, 'tool')]
+    assert evs[0]['text'] == 'ALPHA beta gamma'
+    assert [(e['tool_id'], e['text'], e['status'], e['t_ms']) for e in evs[1:3]] == [
+        ('lookup_0', 'one', 'lookup_ready', 0), ('lookup_1', 'two', 'lookup_failed', 0)]
+
+
+def test_restart_reattaches_prior_actions_for_causality():
+    sb, _ = builder()
+    seed(sb, 'alpha beta gamma delta ')
+    sb.add_tool_result('lookup_0', 'x', 'lookup_ready')
+    sb.add_tool_result('lookup_1', 'y', 'lookup_ready')
+    sb.record_action(mark('beta'))
+    sb.record_action({'action': 'integrate', 'text': 't', 'source': 'lookup_0'})
+    sb.record_action({'action': 'delegate', 'tool': 'lookup', 'args': {'query': 'q'}})
+    sb.record_action({'action': 'skip', 'reason': 'r'})
+    sb.record_action({'action': 'respond', 'text': 'hi'})
+    sb.observe('ALPHA beta gamma delta ', False)
+    # events: 0 user, 1 lookup_0, 2 lookup_1, 3 paused; skip goes after the last tool event
+    assert after(sb) == [(0, 'mark'), (1, 'integrate'), (0, 'delegate'), (2, 'skip'), (0, 'respond')]
+    assert 'lookup_0' in sb.render(10**6)[0]
+
+
+def test_restart_integrate_whose_tool_event_is_gone_goes_after_event_zero():
+    sb, _ = builder()
+    seed(sb, 'alpha beta ')
+    sb.record_action({'action': 'integrate', 'text': 't', 'source': 'lookup_9'})
+    sb.observe('ALPHA beta ', False)
+    assert after(sb) == [(0, 'integrate')]
+    assert sb.prior_actions[0]['source'] == 'lookup_9'
+
+
+def test_restart_filters_mark_spans_against_the_new_text():
+    sb, _ = builder()
+    seed(sb, 'alpha beta gamma beta ')
+    sb.record_action(mark('beta', 'gamma', 'beta'))
+    sb.record_action(mark('alpha'))
+    sb.record_action(mark('beta'))      # the second occurrence is free of earlier marks only if one 'beta' is left
+    sb.observe('ALPHA beta gamma ', False)  # no alpha; one beta left
+    assert sb.prior_actions == [mark('beta', 'gamma')]  # 2nd 'beta' entry, 'alpha' action and 3rd mark (beta taken) go
+
+
+def test_restart_repeated_and_overlapping_marks_follow_the_occurrence_rule():
+    sb, _ = builder()
+    seed(sb, 'go go go now ')
+    sb.record_action(mark('go', 'go'))
+    sb.record_action(mark('go go'))      # overlaps both earlier ranges? no: only first two 'go' are taken
+    sb.observe('GO go go now ', False)
+    # 'go' x2 take the two 'go' occurrences; 'go go' then overlaps them and is dropped
+    assert sb.prior_actions == [mark('go', 'go')]
+
+
+def test_restart_normalises_a_legacy_span_mark():
+    sb, _ = builder()
+    seed(sb, 'alpha beta ')
+    sb.record_action({'action': 'mark', 'kind': 'word', 'span': 'beta', 'style': 'highlight'})
+    sb.observe('ALPHA beta ', False)
+    assert sb.prior_actions == [mark('beta')] and list(sb.prior_actions[0]) == ['action', 'kind', 'spans', 'style']
+
+
+@pytest.mark.parametrize('cleared', ['', '   \n '])
+def test_restart_to_empty_or_whitespace_text_carries_nothing(cleared):
+    sb = history_stream()
+    sb.observe(cleared, False)
+    assert sb.restarts == 1
+    assert sb.to_json()['events'] == [] and sb.to_json()['prior'] == []
+
+
+def test_carried_history_survives_a_second_restart_and_the_counter_counts_both():
+    sb = history_stream()
+    sb.observe('Alpha beta gamma delta ', False)
+    sb.observe('Alpha beta gamma delta eps ', False)  # a new chunk, so the next early edit restarts again
+    sb.observe('ALPHA beta gamma delta eps ', False)
+    assert sb.restarts == 2
+    assert [e['tool_id'] for e in sb.to_json()['events'] if e['source'] == 'tool'] == ['lookup_0']
+    assert sb.prior_actions == [mark('beta')]
+
+
+def test_carried_state_round_trips_through_json_and_renders_identically():
+    sb = history_stream()
+    sb.observe('ALPHA beta gamma delta ', False)
+    data = sb.to_json()
+    restored = StreamBuilder.from_json(data, now=lambda: 5.0)
+    assert restored.to_json() == data
+    assert restored.render(10**6) == sb.render(10**6)
+
+
+def test_render_after_restart_lists_the_text_then_its_mark_then_the_tool_event():
+    sb = history_stream()
+    sb.observe('ALPHA beta gamma delta ', False)
+    text = sb.render(10**6)[0]
+    i_text, i_mark, i_tool = text.index('ALPHA beta gamma delta'), text.index('<assistant_action after=0>'), text.index('lookup_0')
+    assert i_text < i_mark < i_tool
+    assert '"spans": ["beta"]' in text
+
+
+def test_prior_actions_are_still_kept_when_the_window_drops_carried_events():
+    sb = history_stream()
+    sb.observe('ALPHA beta gamma delta ', False)
+    full, _ = sb.render(10**6)
+    cap = len(full) - 20
+    text, dropped = sb.render(cap, pin_first=1)
+    assert dropped and '"spans": ["beta"]' in text

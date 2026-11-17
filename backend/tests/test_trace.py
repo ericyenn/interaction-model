@@ -262,6 +262,8 @@ def test_replaying_ops_rebuilds_every_prompt_byte_for_byte(tmp_path,monkeypatch)
     assert len(points)==6 and [p['stream_text'] for p in points]==policy.seen
     assert 'assistant_action' in points[1]['stream_text'] and 'lookup_ready' in points[2]['stream_text']
     assert 'lookup_failed' in points[-1]['stream_text']
+    # The restart edit ('Underline' -> 'Mark') keeps the mark and the first lookup's result in the stream.
+    assert 'June 12' in points[3]['stream_text'].split('<current_text>')[0] and 'lookup_ready' in points[3]['stream_text']
     for p in points:
         assert replay(trace['ops'],p['event_id']).render(RENDER_MAX_CHARS,version='v1')[0]==p['stream_text']
 
@@ -313,5 +315,50 @@ def test_replaying_a_multi_span_mark_a_followup_and_a_restart_is_byte_exact(tmp_
     points=[p for p in trace['points'] if p['stream_text']]
     assert [p['stream_text'] for p in points]==policy.seen and len(points)==4
     assert '"spans": ["um", "uh"]' in points[1]['stream_text'] and '"spans"' not in points[0]['stream_text']
+    for p in points:
+        assert replay(trace['ops'],p['event_id']).render(RENDER_MAX_CHARS,version='v2')[0]==p['stream_text']
+
+
+def test_replaying_a_multi_span_mark_a_lookup_and_an_early_edit_carries_the_history_byte_for_byte(tmp_path,monkeypatch):
+    monkeypatch.setenv('TINKER_PROMPT_VERSION','v2')
+    text='um so uh we ship '
+    policy,clock,made=QueuePolicy([[Action(kind='mark',start=0,end=2,quote='um',category='filler'),
+                                    Action(kind='mark',start=6,end=8,quote='uh',category='filler')],
+                                   [Action(kind='delegate',query='capital of Egypt')]]),TickingClock(),[]
+    def factory(store,source,state=None,**kw):
+        made.append(Controller(store,source=source,state=state,policy=policy,search=ScriptedSearch(),clock=clock,**kw))
+        return made[-1]
+    monkeypatch.setattr(main,'Controller',factory)
+    rev=0
+    def post(client,sid,t,typing,dt):
+        nonlocal rev
+        rev+=1; send(client,sid,clock,t,rev,typing=typing,dt=dt)
+    def step(client,sid):
+        clock.now+=.2
+        assert client.post(f'/api/sessions/{sid}/step').status_code==200
+    with TestClient(create_app(tmp_path/'state.sqlite')) as client:
+        sid=client.post('/api/sessions',json={'source':'tinker'}).json()['id']
+        post(client,sid,text,True,.35); post(client,sid,text.strip(),False,1.8)
+        step(client,sid)
+        for e in client.get(f'/api/sessions/{sid}').json()['effects']:
+            clock.now+=.1
+            client.post(f'/api/sessions/{sid}/effects/{e["id"]}/ack',json={'applied':True,'resulting_revision':rev})
+        text=text.strip()+' What is the capital of Egypt?'
+        post(client,sid,text,True,.35); post(client,sid,text,False,1.8)
+        step(client,sid)
+        clock.now+=.4
+        wait_for(client,sid,lambda s: s['snapshot']['tools'][0]['state']=='ready')
+        step(client,sid)
+        # An early edit (before the latest chunk) restarts the stream; the history is carried.
+        text=text.replace('so','SO',1)
+        post(client,sid,text,True,.35); post(client,sid,text+' Also',False,1.8)
+        step(client,sid)
+        trace=client.get(f'/api/sessions/{sid}/trace').json()
+    assert made[-1].stream.restarts==1
+    points=[p for p in trace['points'] if p['stream_text']]
+    assert [p['stream_text'] for p in points]==policy.seen and len(points)==4
+    after=points[-1]['stream_text']
+    assert '"spans": ["um", "uh"]' in after and 'lookup_ready' in after and 'capital of Egypt: Cairo' in after
+    assert after.index('<assistant_action after=0>')<after.index('lookup_0')
     for p in points:
         assert replay(trace['ops'],p['event_id']).render(RENDER_MAX_CHARS,version='v2')[0]==p['stream_text']

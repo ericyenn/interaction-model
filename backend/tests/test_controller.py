@@ -1498,13 +1498,19 @@ class MultiScript:
 R_TEXT='one two three four five six'
 
 
-async def _marked_then_restarted(tmp_path,after_restart):
-    """Mark 'two' (acked, plus its idle follow-up), type more, then edit an earlier chunk (a restart)."""
+async def _marked_then_restarted(tmp_path,after_restart,forget_prior=True):
+    """Mark 'two' (acked, plus its idle follow-up), type more, then edit an earlier chunk (a restart).
+
+    A restart now carries the stream's prior lines, so the editor mark is still shown to the model;
+    `forget_prior` empties the stream's lines first, as in a session saved before a restart kept
+    them, which is the state the item-5 re-mark path exists for."""
     policy=MultiScript([[word('one two three','two')],None,None,after_restart])
     c,clock=await live_fu(tmp_path,policy,text='one two three')
     await ack_all(c)
     await sample(c,clock,R_TEXT,typing=False); await settle(c)
     assert len(policy.seen)==3 and c.stream.restarts==0
+    if forget_prior:
+        c.stream._prior.clear(); c._save_stream()
     await sample(c,clock,'ONE'+R_TEXT[3:],typing=False); await settle(c)
     assert c.stream.restarts==1 and [m['quote'] for m in c.state['snapshot']['marks']]==['two']
     return c,policy
@@ -1536,6 +1542,55 @@ async def test_a_remark_the_stream_already_shows_is_still_skipped(tmp_path):
     d=c.state['decisions'][-1]
     assert d['outcome']=='skipped' and d['reason']=='Span is already marked'
     assert prior_lines(c)==[{'action':'mark','kind':'word','spans':['alpha'],'style':'highlight'}]
+
+
+# --- a restart keeps the assistant's history: marks (filtered), lookups, prior actions --------
+
+async def _marked_then_edited(tmp_path,edited,extra=None):
+    policy=MultiScript([[word('one two three','two')]])
+    c,clock=await live_fu(tmp_path,policy,text='one two three')
+    await ack_all(c)
+    await sample(c,clock,R_TEXT,typing=False); await settle(c)
+    assert c.stream.restarts==0
+    n=len(policy.seen)
+    if extra: extra(c)
+    await sample(c,clock,edited,typing=False); await settle(c)
+    assert c.stream.restarts==1 and len(policy.seen)>n
+    return c,policy
+
+
+async def test_an_early_edit_that_keeps_the_marked_word_still_shows_the_mark_line_to_the_model(tmp_path):
+    c,policy=await _marked_then_edited(tmp_path,'ONE'+R_TEXT[3:])
+    assert '"spans": ["two"]' in policy.seen[-1] and '<assistant_action after=0>' in policy.seen[-1]
+    assert prior_lines(c)==[{'action':'mark','kind':'word','spans':['two'],'style':'highlight'}]
+    # The model re-marking it is skipped like any mark the stream already shows.
+    assert [m['quote'] for m in c.state['snapshot']['marks']]==['two']
+
+
+async def test_an_early_edit_that_deletes_the_marked_word_drops_the_mark_line(tmp_path):
+    c,policy=await _marked_then_edited(tmp_path,'ONE '+R_TEXT[8:])
+    assert 'two' not in R_TEXT[8:] and '<assistant_action' not in policy.seen[-1]
+    assert prior_lines(c)==[]
+
+
+async def test_a_lookup_result_present_before_a_restart_is_still_in_the_stream_after_it(tmp_path):
+    def add(c):
+        c._tool_result('lookup_0','capital of Egypt: Cairo')
+    c,policy=await _marked_then_edited(tmp_path,'ONE'+R_TEXT[3:],extra=add)
+    assert 'lookup_0' in policy.seen[-1] and 'lookup_ready' in policy.seen[-1] and 'capital of Egypt: Cairo' in policy.seen[-1]
+    # So a later integrate/skip is still recorded, after the carried tool event.
+    c.stream.record_action({'action':'skip','source':'lookup_0','reason':'r'})
+    last=c.stream.to_json()
+    tool_idx=next(e['index'] for e in last['events'] if e['source']=='tool')
+    assert last['prior'][-1]['after_index']==last['events'][-1]['index'] and tool_idx==1
+
+
+async def test_an_early_edit_keeps_a_recorded_delegate_and_respond_line(tmp_path):
+    c,clock=await live_fu(tmp_path,ScriptPolicy([]),text='one two three')
+    c._record_dict({'action':'respond','text':'hi'})
+    await sample(c,clock,'one two three four five',typing=False); await settle(c)
+    await sample(c,clock,'ONE two three four five',typing=False); await settle(c)
+    assert c.stream.restarts==1 and prior_lines(c)==[{'action':'respond','text':'hi'}]
 
 
 # --- final review 19: one startup line names the prompt version and follow-ups --------

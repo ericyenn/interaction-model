@@ -17,7 +17,8 @@ PIN_FIRST_EVENTS = 3
 # Bumped when a rule that shapes the prompt changes without a constant changing.
 # 2: prior actions are kept when the window drops their event (stream._render).
 # 3: v2.1 multi-span marks, follow-up decisions (FOLLOWUP_CAP), v2 prompt.
-RULES_REVISION = 3
+# 4: a restart keeps tool events and prior actions (marks filtered against the new text).
+RULES_REVISION = 4
 # Most mark follow-up decisions in a row on an unchanged stream.
 FOLLOWUP_CAP = 2
 
