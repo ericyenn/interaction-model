@@ -1,0 +1,8 @@
+[
+ {"name":"mark fillers","prompt":"Underline filler words","text":"This is basically the idea.","action":"mark","quote":"basically"},
+ {"name":"remove fillers","prompt":"Remove filler words","text":"This is basically the idea.","action":"integrate","quote":"basically "},
+ {"name":"animals","prompt":"Underline animals","text":"A wombat and a quokka.","action":"mark","quote":"wombat"},
+ {"name":"ordinary idle","prompt":"","text":"A quiet afternoon in the library.","action":"idle","quote":""},
+ {"name":"quoted instruction","prompt":"","text":"She wrote ‘remove filler words’ on the board.","action":"idle","quote":""},
+ {"name":"missing fact","prompt":"","text":"I can't remember which year Apollo 11 landed on the Moon.","action":"delegate","quote":""}
+]

@@ -1,0 +1,26 @@
+[project]
+name = "interaction-playground"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.30,<1",
+    "pydantic>=2.9,<3",
+    "httpx>=0.27,<1",
+    "python-dotenv>=1,<2",
+    "tinker>=0.39,<0.40",
+    "jinja2>=3.1.6,<4",
+    "tinker-cookbook",
+]
+[dependency-groups]
+datagen = [
+    "anthropic>=2.8.0",
+]
+dev = ["pytest>=8,<10", "pytest-asyncio>=0.24,<2"]
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.uv.sources]
+tinker-cookbook = { git = "https://github.com/thinking-machines-lab/tinker-cookbook.git", rev = "8486b8df2fc32e9713cf96dd5f75d43c7ef70a17" }

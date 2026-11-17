@@ -1,0 +1,143 @@
+{
+ "contract_version": "v2.0",
+ "fingerprint": "eb353b57a1ea8621169209b6d94a43996c963b7aabf378abfce0f4482f097d88",
+ "session_id": "fixture-small",
+ "snapshots": [
+  {
+   "t_ms": 100900,
+   "text": "I think",
+   "typing": true
+  },
+  {
+   "t_ms": 101500,
+   "text": "I think the",
+   "typing": true
+  },
+  {
+   "t_ms": 102150,
+   "text": "I think the plan",
+   "typing": true
+  },
+  {
+   "t_ms": 103950,
+   "text": "I think the plan",
+   "typing": false
+  },
+  {
+   "t_ms": 105200,
+   "text": "I think the plan is",
+   "typing": true
+  },
+  {
+   "t_ms": 105850,
+   "text": "I think the plan is solid",
+   "typing": true
+  },
+  {
+   "t_ms": 106400,
+   "text": "I think the plan is sold",
+   "typing": true
+  },
+  {
+   "t_ms": 107000,
+   "text": "I think the plan is solid.",
+   "typing": true
+  },
+  {
+   "t_ms": 108800,
+   "text": "I think the plan is solid.",
+   "typing": false
+  }
+ ],
+ "ops": [
+  {
+   "op": "snapshot",
+   "event_id": 1,
+   "t_ms": 100900,
+   "text": "I think",
+   "typing": true
+  },
+  {
+   "op": "snapshot",
+   "event_id": 2,
+   "t_ms": 101500,
+   "text": "I think the",
+   "typing": true
+  },
+  {
+   "op": "snapshot",
+   "event_id": 3,
+   "t_ms": 102150,
+   "text": "I think the plan",
+   "typing": true
+  },
+  {
+   "op": "snapshot",
+   "event_id": 4,
+   "t_ms": 103950,
+   "text": "I think the plan",
+   "typing": false
+  },
+  {
+   "op": "snapshot",
+   "event_id": 5,
+   "t_ms": 105200,
+   "text": "I think the plan is",
+   "typing": true
+  },
+  {
+   "op": "snapshot",
+   "event_id": 6,
+   "t_ms": 105850,
+   "text": "I think the plan is solid",
+   "typing": true
+  },
+  {
+   "op": "snapshot",
+   "event_id": 7,
+   "t_ms": 106400,
+   "text": "I think the plan is sold",
+   "typing": true
+  },
+  {
+   "op": "snapshot",
+   "event_id": 8,
+   "t_ms": 107000,
+   "text": "I think the plan is solid.",
+   "typing": true
+  },
+  {
+   "op": "snapshot",
+   "event_id": 9,
+   "t_ms": 108800,
+   "text": "I think the plan is solid.",
+   "typing": false
+  }
+ ],
+ "points": [
+  {
+   "index": 0,
+   "event_id": 4,
+   "stream_text": "I think the plan",
+   "selected_action": "idle",
+   "action": {
+    "kind": "idle"
+   },
+   "scores": null,
+   "outcome": "idle",
+   "reason": "waiting"
+  },
+  {
+   "index": 1,
+   "event_id": 9,
+   "stream_text": "I think the plan is solid.",
+   "selected_action": "idle",
+   "action": {
+    "kind": "idle"
+   },
+   "scores": null,
+   "outcome": "idle",
+   "reason": "waiting"
+  }
+ ]
+}

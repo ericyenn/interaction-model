@@ -1,0 +1,15 @@
+// Mirrors backend/app/contracts.py (SessionRecord and the models it holds) as the session JSON arrives.
+export const ACTIONS = ['idle','mark','delegate','integrate','skip','respond'] as const
+export type ActionName = typeof ACTIONS[number]
+export interface Action {kind:ActionName; destination?:'document'|'card'|null; start?:number|null; end?:number|null; quote:string; category:string; replacement:string; query:string; lookup_id:string; source_id:string; text:string; reason:string}
+export interface Source {id:string; title:string; url:string; excerpt:string}
+export interface Tool {id:string;query:string;state:'pending'|'ready'|'failed'|'skipped'|'surfaced';sources:Source[];reason:string;provenance:'fixture'|'brave';context_revision:number;context_prompt_version:number;context_text:string}
+export interface Suppression {start:number;end:number;quote:string;prompt_version:number}
+// prompt and prompt_version are legacy and inert: the page always sends '' and 0.
+export interface Snapshot {session_id:string;event_id:number;revision:number;prompt_version:number;generation:number;text:string;prompt:string;typing:boolean;mode:'live'|'paused';tools:Tool[];marks:Action[];undo_suppressions:Suppression[];answered_prompt_version:number|null}
+export interface Scores {logprobs:Record<ActionName,number>;probabilities:Record<ActionName,number>;outside_mass:number;provenance:'fixture'|'tinker'}
+export interface Decision {id:string;snapshot:Snapshot;scores:Scores|null;selected_action:ActionName|null;action:Action|null;outcome:string;reason:string;latency_ms:number;provenance:'fixture'|'tinker'}
+export interface Effect {id:string;decision_id:string;revision:number;prompt_version:number;generation:number;action:Action;manual:boolean}
+export interface Ack {applied:boolean;resulting_revision:number;reason:string}
+export interface Card {id:string;text:string;source?:Source|null}
+export interface Session {id:string;source:'fixture'|'tinker';snapshot:Snapshot;decisions:Decision[];effects:Effect[];cards:Card[];status:string;busy:boolean;last_event:number;stream:Record<string,unknown>}
