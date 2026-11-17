@@ -1,62 +1,92 @@
-# Tiny interaction model: SFT stage
+# Interaction lab
 
-Recreating https://www.rajan.sh/tiny-interaction-models incrementally. This stage is LoRA SFT
-on Qwen3.6-35B-A3B via Tinker (Qwen3-30B-A3B, used in the post, is no longer offered). DPO / preference tuning comes later.
+A local writing playground inspired by [Rajan Agarwal's Tiny Interaction Models](https://www.rajan.sh/tiny-interaction-models). You write in one box. Instructions and writing share it, and the model works out which is which. Beside the box, six rows (`idle`, `mark`, `delegate`, `integrate`, `skip`, `respond`) show the latest decision's percentage for each action, with the chosen one set in heavier type. One status line under the box says what happened, for example `Paused · marked “October 5th”`.
 
-## Results (SFT, action-type accuracy)
+## Run locally
 
-| eval set                       | base | SFT   |
-|--------------------------------|------|-------|
-| normal (292 decision points)   | 71%  | 99.7% |
-| hard (525, never trained on)   | 56%  | 94%   |
+Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), Node 20.19+ or 22+, and npm.
 
-Logs, training metrics, config and per-example predictions are in `results/`.
+```sh
+cd backend
+uv sync --group dev
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
 
-## Setup
-Needs Python 3.13 and a Tinker API key (https://thinkingmachines.ai/tinker).
+In another terminal:
 
-    python3.13 -m venv .venv
-    source .venv/bin/activate
-    pip install -r requirements.txt
-    cp .env.example .env             # then fill in TINKER_API_KEY (loaded automatically)
+```sh
+cd frontend
+npm ci
+npm run dev -- --port 5173
+```
 
-## Use the trained SFT checkpoint (no training needed)
-The final SFT adapter is published on Tinker. Anyone with a Tinker key can sample it (billed to their own account):
+Open [localhost:5173](http://localhost:5173). Both servers stay on loopback. The dev server proxies `/api` to port 8000 (set `INTERACTION_API_TARGET` to point it elsewhere).
 
-    python eval_sft.py --model_path tinker://f5a2363d-b90b-594d-b99e-f133aacac172:train:0/sampler_weights/final
-    python eval_sft.py --eval data/sft_eval_hard.jsonl --model_path tinker://f5a2363d-b90b-594d-b99e-f133aacac172:train:0/sampler_weights/final
+Controls sit in the corner: **Live** follows your typing and decides automatically, **Pause** stops automatic decisions and effects, and **Step** (paused only) makes exactly one decision. **Model source** switches between **Fixture** and **Trained checkpoint**; switching starts a new session. Marks persist across reloads. Cmd/Ctrl-Z undoes your own typing; marks follow the text they cover and disappear if you delete it.
 
-The `tinker` CLI doesn't read `.env`. Export the key first: `set -a; source .env; set +a`.
+## Fixture mode
 
-`data/decisions*.jsonl` and `data/sft_*.jsonl` aren't committed. Run `gen_streams.py` and
-`build_sft.py` (below) to rebuild them. Both runs take seconds; `build_sft.py` downloads no_robots from Hugging Face.
+The page starts in Fixture mode: no keys, no network calls, no charges. A deterministic example policy looks for an instruction line such as `underline filler words` (or `mark animals`) that is not inside quotation marks, and marks matching words in the rest of the text, one per decision. Its percentages are illustrative and the panel labels them `example`. Fixture search uses synthetic Apollo 11 evidence to demonstrate lookup, holding and surfacing a fact.
 
-## Pipeline (about 2k decision points, 2.5k SFT examples)
-    # data/drafts/*.jsonl: 645 hand-written drafts with tagged triggers, labels and reply texts
-    python gen_streams.py            # drafts -> typing streams + decision points -> data/decisions.jsonl (offline)
-    # labels + integrate/respond texts are authored in the drafts (by Claude), so there is no teacher-labeling step
-    python build_sft.py              # + general chat data at 2:1         -> data/sft_train.jsonl / sft_eval.jsonl
-    python eval_sft.py --base        # baseline
-    python train_sft.py              # LoRA SFT                            -> runs/sft/
-    python eval_sft.py               # fine-tuned
+## Trained checkpoint
 
-## Hard eval set (eval only, never trained on)
-    python fetch_style_refs.py       # real WildChat messages + MS MARCO queries -> data/style_refs/ (style reference)
-    # data/drafts_eval/*.jsonl: 149 drafts written in that style (lookups use real queries)
-    python gen_streams.py --drafts data/drafts_eval --hard --eval_frac 1 --id_prefix hard_ --out data/decisions_hard.jsonl
-    python build_sft.py --inp data/decisions_hard.jsonl --train_out /dev/null --eval_out data/sft_eval_hard.jsonl
-    python eval_sft.py --eval data/sft_eval_hard.jsonl [--base]
+**Trained checkpoint** loads a configured LoRA sampler for `Qwen/Qwen3.6-35B-A3B` on Tinker. Our current v2 SFT run and checkpoint paths are documented in [Training and evaluation](docs/training.md). Set these in `.env` at the repository root (copy `.env.example`), then restart the backend:
 
-## Files
-- schema.py: event serialization, action schema, system prompt, action parser
-- data/drafts/: source text + labels per scenario (lookup, mark, quoted, respond, plain)
-- data/drafts_eval/, data/style_refs/: hard eval drafts and the real-text style references behind them
-- gen_streams.py: chunking, timing, typos, pauses, tool events, decision points
-- tinker_utils.py: renderer + batched greedy sampling
-- build_sft.py / train_sft.py / eval_sft.py: data mixing, training, evaluation
-- fetch_style_refs.py: one-off download of the style references
-- results/: SFT run logs, metrics and eval predictions
+- `TINKER_API_KEY`: your Tinker key
+- `TINKER_SAMPLER_PATH`: the checkpoint's sampler path (`tinker://…/sampler_weights/final`)
+- `TINKER_BASE_MODEL`: `Qwen/Qwen3.6-35B-A3B`
+- `TINKER_PROMPT_VERSION`: `v2` for our current SFT checkpoint (`v1` is only for older checkpoints)
 
-## Scaling up later
-Add more drafts (about 600-700 gets you roughly 2k decision points, the post's size). `--repeats` reuses drafts
-with new chunking, but repeating the same text pushes the model to memorize it, so prefer new drafts.
+Never paste or commit keys. The browser never sees them, and failure reasons shown in the page are redacted.
+
+Each decision is built from a timestamped typing stream in the model's input format, following the [input contract v2](docs/superpowers/notes/input-contract-v2.md). The page samples the whole box on a fixed clock instead of sending keystrokes: once 350 ms after you start typing, then every 650 ms while you keep typing, and once 1.8 s after you stop; each sample carries the full text. The backend turns each sample into at most one stream event, with whole words only: the unfinished last word waits until the next sample or the pause. New words become a chunk, a change to the latest chunk becomes one revised chunk, an edit further back restarts the stream from the full text (noted in the session's event log), and the pause adds one `paused` event that carries the quiet time.
+
+Decisions follow the stream, with no timer: each new event (a chunk, a revision, a pause) or lookup result asks for a decision. Only one runs at a time; events that arrive meanwhile are folded into one follow-up decision on the latest stream, never queued. A mark is applied if its words are still in the text; any other action is dropped as stale if the text changed while the model worked. The backend scores the six action names from token log-probabilities after the prefix `{"action": "`, picks the highest, and then generates the rest of the JSON with that name already filled in, so the percentages and the executed action always agree. Percentages show the model's preference among six labels, not calibrated confidence. A missing key, an invalid reply or a stale result shows as a failed or blocked decision; there is no silent fallback to fixture output.
+
+The action contract supports marking requested spans, delegating lookups, integrating or skipping tool results, and responding after a directly addressed request when typing pauses. Live search needs Brave (below); without it a lookup fails visibly. There is no document-edit action.
+
+The completed SFT run has held-out synthetic validation loss measurements. Action accuracy, highlight landing, and real-typing behavior have not yet been measured for this checkpoint. See [Training and evaluation](docs/training.md) for the dataset split and current status; historical checkpoint observations are not results for this model.
+
+The prompt is capped at 3,000 tokens (the training length was 4,096; the rest is room for the answer). When the stream is longer, the oldest events after the first three are dropped, so the instruction usually stays; the current text and the assistant's earlier actions are always kept in full, and the decision says so.
+
+`GET /api/sessions/<id>/trace` exports a session for evaluation: the contract version and fingerprint, every sample that changed the box, an ordered `ops` list (samples, lookup results, the assistant's prior actions and server restores) from which every prompt can be rebuilt byte for byte, and each decision with the exact stream the model saw, the `event_id` it was rendered at, its scores and its outcome. The session id is in the page's `localStorage` under `interaction-session`.
+
+To recheck access after changing credentials, the opt-in probe makes three small calls under a sublimit:
+
+```sh
+cd backend
+uv run python -m app.probe_trained --max-usd 0.05
+```
+
+## Spending ledger
+
+The application allowance is $10, shared across sessions and restarts, stored in `data/playground.sqlite` (ignored by git; set `INTERACTION_DB` to use another file). Each paid request first reserves a conservative upper bound from Tinker's price table for the base model; a missing or non-positive price fails closed. Requests have a 45-second deadline. A timeout keeps the full reservation and blocks further calls on that transport, since the provider may still bill it. `GET /api/usage` reports the committed total. Usage elsewhere on your provider account is outside this ledger.
+
+## Search
+
+Live web search is a separate Brave adapter. Set `BRAVE_SEARCH_API_KEY` and `SEARCH_COST_USD_PER_REQUEST` (your actual per-request price) and restart. Without them a lookup produces a visible "search unavailable" result. Identical lookups are deduplicated and a context allows at most three attempts.
+
+## Tests
+
+```sh
+cd backend
+uv run pytest -q
+```
+
+```sh
+cd frontend
+npm test -- --run
+npm run build
+npx playwright install chromium
+npm run test:e2e
+```
+
+The browser tests start their own backend on port 8011 and frontend on 5181 with a temporary database, so they never reuse a dev server on 8000/5173 or touch `data/playground.sqlite`. All automated tests use fixture policies or mocked transports and make no paid calls. On Node 26, run frontend unit tests with `NODE_OPTIONS=--no-experimental-webstorage npm test -- --run` so jsdom supplies browser storage; Node 22 is the recommended development version.
+
+## Training and evaluation tooling
+
+Use `backend/app/synth/` for generation, review, dataset builds, training, and evaluation. The authoritative training entry point is `python -m app.synth.train.train_sft`; the primary behavioral evaluator is `python -m app.synth.run_eval`. Read [Training and evaluation](docs/training.md) before running either. Datasets, credentials, and checkpoint weights are not included in this repository.
+
+The old root-level training scripts, old result logs, unused fixture file, and exported patch files have been removed from the project. Historical design documents are indexed in [docs/README.md](docs/README.md).
+
+Design: [one-box spec](docs/superpowers/specs/2026-11-14-one-box-trained-model-design.md), which supersedes the interface parts of the [original design](docs/superpowers/specs/2026-11-12-interaction-webpage-design.md).
