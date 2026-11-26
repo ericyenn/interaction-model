@@ -23,7 +23,7 @@ def test_user_message_is_exactly_the_stream_and_system_is_prompt_plus_rules():
     assert make_labeler(t)(STREAM) == {'action': 'idle'}
     call = t.calls[0]
     assert call['user'] == STREAM
-    assert call['system'] == system_prompt('v2') + '\n' + TEACHER_RULES
+    assert call['system'] == system_prompt('v3') + '\n' + TEACHER_RULES
     assert call['cache_system'] is True
 
 
@@ -77,7 +77,7 @@ def test_rules_json_examples_use_spans_not_span():
 
 def test_rules_keep_priority_order_and_inventory():
     r = TEACHER_RULES
-    assert 'respond (the user addressed the assistant and is paused) > integrate or skip' in r
+    assert 'skip > respond > delegate' in r
     assert '> delegate' in r and '> mark' in r and '> idle' in r
     assert 'um, umm, uh, uhh, er, erm, ah, hmm, hmmm, mm, "you know", "I mean"' in r
     assert 'date, name, amount, place, time, filler, hedge, word' in r

@@ -23,7 +23,7 @@ from .action_map import to_actions
 from .budget import TRAINED_BASE_MODEL, load_prices
 from .contract import PROMPT_CAP_TOKENS
 from .contracts import ACTIONS, Decision, Snapshot
-from .schema import PROMPT_VERSIONS, build_messages, parse_action
+from .schema import APP_PROMPT_VERSIONS as PROMPT_VERSIONS, actions_for, build_messages, parse_action
 from .tinker_policy import TinkerTransport, normalize_scores
 
 PREFILL = '{"action": "'
@@ -128,9 +128,10 @@ def safe_reason(exc: Exception) -> str:
         reason = str(exc)
     else:
         reason = f'{type(exc).__name__}: scoring or completion unavailable'
-    key = os.getenv('TINKER_API_KEY')
-    if key:
-        reason = reason.replace(key, '[redacted]')
+    for name in ('TINKER_API_KEY', 'MODAL_KEY', 'MODAL_SECRET'):
+        key = os.getenv(name)
+        if key:
+            reason = reason.replace(key, '[redacted]')
     return _KEY_LIKE.sub('[redacted]', reason)
 
 
@@ -211,6 +212,14 @@ class TrainedTransport(TinkerTransport):
         """Log-probabilities of the six names' first tokens, in ACTIONS order."""
         return await self.score(prefix, first_token_labels(self._name_sequences(prefix)))
 
+    async def generate(self, prefix: list[int]) -> str:
+        """The whole JSON action, greedily sampled from the prefill (no name forced)."""
+        text, _, stop_reason, _ = await complete_action(self, self.tokenizer, prefix, [], self.stop_ids,
+                                                        max_tokens=MARK_MAX_TOKENS)
+        if stop_reason != 'stop':
+            raise ValueError('Action completion was truncated')
+        return text
+
     async def complete(self, prefix: list[int], name: str) -> str:
         """The full JSON action, generated with `name` already filled in."""
         name_tokens = self._name_sequences(prefix)[name]
@@ -223,6 +232,30 @@ class TrainedTransport(TinkerTransport):
 
 
 # --- Policy ----------------------------------------------------------------------
+
+def log_unparsed(name: str, text: str) -> None:
+    """Print an unparseable completion to the backend console (never into the UI, which shows a
+    key-free reason), so a recurring shape can be diagnosed."""
+    print(f'[trained policy] unparseable {name} completion: {text[:400]!r}', flush=True)
+
+
+def repair_v3(obj: dict | None, text: str, tools: list[dict]) -> dict | None:
+    """A v3 respond/skip that forgot `source` (the older v2 shape) names the only open lookup."""
+    if obj is not None:
+        return obj
+    m = re.search(r'\{.*\}', text or '', flags=re.DOTALL)
+    try:
+        raw = json.loads(m.group(0)) if m else None
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(raw, dict) or raw.get('action') not in ('respond', 'skip') or 'source' in raw:
+        return None
+    states = ('ready',) if raw['action'] == 'respond' else ('pending', 'ready', 'failed')
+    open_ = [i for i, t in enumerate(tools) if t.get('state') in states]
+    if len(open_) != 1 or ('text' if raw['action'] == 'respond' else 'reason') not in raw:
+        return None
+    return {**raw, 'source': f'lookup_{open_[0]}'}
+
 
 class TrainedPolicy:
     def __init__(self, transport, prompt_version: str = 'v1'):
@@ -243,25 +276,43 @@ class TrainedPolicy:
         started = time.monotonic()
         decision = Decision(snapshot=snapshot.model_copy(deep=True), provenance='tinker')
         try:
-            await asyncio.wait_for(self.transport.prepare(), timeout=45)
+            await asyncio.wait_for(self.transport.prepare(), timeout=getattr(self.transport, 'prepare_timeout_s', 45))
             if callable(stream_text):
                 _, prefix, _ = self.transport.fit(stream_text)
             else:
                 prefix = self.transport.prefix(stream_text)
-            decision.scores = normalize_scores(await self.transport.score_names(prefix))
-            name = max(ACTIONS, key=lambda a: decision.scores.probabilities[a])
+            sample = None
+            if self.prompt_version == 'v3' and hasattr(self.transport, 'generate'):
+                # One greedy sample of the whole action runs alongside the scoring call; when it starts
+                # with the scored winner it is the completion, so a decision costs one round trip, not two.
+                raw_scores, generated = await asyncio.gather(self.transport.score_names(prefix),
+                                                             self.transport.generate(prefix), return_exceptions=True)
+                if isinstance(raw_scores, BaseException):
+                    raise raw_scores
+                if not isinstance(generated, BaseException):
+                    sample = generated
+            else:
+                raw_scores = await self.transport.score_names(prefix)
+            decision.scores = normalize_scores(raw_scores)
+            # v3 has no integrate: the argmax is over its own five names
+            name = max(actions_for(self.prompt_version), key=lambda a: decision.scores.probabilities[a])
             decision.selected_action = name
+            tools = [tool.model_dump() for tool in snapshot.tools]
             if name == 'idle':
                 # idle has no fields to generate; a paid completion would add nothing.
                 parsed = {'action': 'idle'}
             else:
-                parsed = parse_action(await self.transport.complete(prefix, name))
-                if parsed is None:
-                    raise ValueError('Model output is not a valid action')
+                parsed = self._parse(sample, tools) if sample is not None else None
+                if parsed is None or parsed['action'] != name:
+                    text = await self.transport.complete(prefix, name)
+                    parsed = self._parse(text, tools)
+                    if parsed is None:
+                        log_unparsed(name, text)
+                        raise ValueError('Model output is not a valid action')
                 if parsed['action'] != name:
                     raise ValueError('Completion changed the selected action')
-            decision.actions, dropped = to_actions(parsed, snapshot.text, snapshot.marks,
-                                                   [tool.model_dump() for tool in snapshot.tools])
+            decision.actions, dropped = to_actions(parsed, snapshot.text, snapshot.marks, tools,
+                                                   version=self.prompt_version)
             decision.action = decision.actions[0]
             decision.reason = '; '.join(dropped)
         except Exception as exc:
@@ -270,3 +321,7 @@ class TrainedPolicy:
             decision.reason = safe_reason(exc)
         decision.latency_ms = (time.monotonic() - started) * 1000
         return decision
+
+    def _parse(self, text: str, tools: list[dict]) -> dict | None:
+        parsed = parse_action(text, self.prompt_version)
+        return repair_v3(parsed, text, tools) if self.prompt_version == 'v3' else parsed

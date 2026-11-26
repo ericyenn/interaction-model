@@ -17,6 +17,11 @@ unparseable or non-mark prediction has no spans), so v1 and v2 forms score again
 - idle_correctness: predicted idle over gold-idle points.
 - accuracy[name]: predicted action name equals the gold name, over points whose gold is `name`
   (a mark with a wrong span still matches by name; recall is the strict one).
+- source_accuracy: over gold skip/respond points predicted with the same name, the predicted `source`
+  equals the gold one (v3).
+- reply_grounded: predicted responds whose text has no ungrounded number or name (v3b).
+- hold_correctness: predicted idle over gold holds (an idle while an open delegate's result is ready and
+  the user is typing; v3); premature_respond: predicted respond over the same points.
 Every rate is `{n, value}`; `value` is None when n == 0.
 
 `by_condition` groups by every value present, so new condition values need no code here: `moment`
@@ -28,6 +33,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 
 from ..schema import ACTIONS, mark_spans
+from .checks import current_text_of, is_hold, tool_results, ungrounded_terms
 
 DIMENSIONS = ('moment', 'doc_len_bucket', 'entity_kind', 'instruction_position', 'session_kind')
 
@@ -75,10 +81,23 @@ def _metrics(pairs: list[tuple[dict, dict | None]]) -> dict:
     }
 
 
+def _v3(rows: list[dict], pairs: list[tuple[dict, dict | None]]) -> dict:
+    sourced = [(g, p) for g, p in pairs if g.get('action') in ('skip', 'respond') and _name(p) == g.get('action')]
+    holds = [p for r, (g, p) in zip(rows, pairs) if 'stream_text' in r and is_hold(r['stream_text'], g)]
+    replies = [(r, p) for r, (g, p) in zip(rows, pairs) if _name(p) == 'respond' and isinstance(p.get('text'), str)
+               and 'stream_text' in r]
+    grounded = sum(not ungrounded_terms(p['text'], tool_results(r['stream_text']).get(p.get('source'), ''),
+                                        current_text_of(r['stream_text'])) for r, p in replies)
+    return {'reply_grounded': _rate(grounded, len(replies)),
+            'source_accuracy': _rate(sum(p.get('source') == g.get('source') for g, p in sourced), len(sourced)),
+            'hold_correctness': _rate(sum(_name(p) == 'idle' for p in holds), len(holds)),
+            'premature_respond': _rate(sum(_name(p) == 'respond' for p in holds), len(holds))}
+
+
 def score(rows: list[dict], predictions: list[dict]) -> dict:
     by_id = {p['point_id']: p.get('action') for p in predictions}
     pairs = [(r['gold'], by_id.get(r['point_id'])) for r in rows]
-    result = {'n': len(rows), 'overall': _metrics(pairs), 'by_condition': {}}
+    result = {'n': len(rows), 'overall': {**_metrics(pairs), **_v3(rows, pairs)}, 'by_condition': {}}
     for dim in DIMENSIONS:
         groups: dict[str, list] = defaultdict(list)
         for r, pair in zip(rows, pairs):

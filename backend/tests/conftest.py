@@ -33,3 +33,11 @@ def _spend_ledgers_not_in_the_repo(monkeypatch, tmp_path):
     from app.synth.train import eval_sft
     for module in (run_eval, eval_sft):
         monkeypatch.setattr(module, 'LEDGER_PATH', tmp_path / 'spend.json', raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _app_prompt_version_not_from_dotenv(monkeypatch):
+    """main.py loads the repo's .env at import; app tests must not depend on the version set there
+    (tests that need one set it themselves)."""
+    monkeypatch.delenv('TINKER_PROMPT_VERSION', raising=False)
+    monkeypatch.delenv('INFERENCE_BACKEND', raising=False)

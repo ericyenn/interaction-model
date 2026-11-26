@@ -338,10 +338,10 @@ def test_eval_sft_refuses_over_one_dollar_without_yes(tmp_path):
 
 # --- final review 19: run.json records the prompt version --------------------------------
 
-def test_run_json_records_the_v2_prompt_version(env, capsys):
+def test_run_json_records_the_v3_prompt_version(env, capsys):
     tmp_path, _, _ = env
     assert cli(tmp_path, capsys)[0] == 0
-    assert json.loads((tmp_path / 'runs' / 'run1' / 'run.json').read_text())['prompt_version'] == 'v2'
+    assert json.loads((tmp_path / 'runs' / 'run1' / 'run.json').read_text())['prompt_version'] == 'v3'
 
 
 # --- final review T9: _train_loop with a fake client (no tinker import) ------------------
@@ -432,3 +432,54 @@ def test_train_loop_shuffles_each_epoch_with_random_seed(tmp_path, monkeypatch):
 def test_a_crash_on_step_k_leaves_k_minus_one_steps_done(tmp_path, monkeypatch):
     step, client, _, progress = drive_loop(tmp_path, monkeypatch, crash_at=5)
     assert step is None and progress.steps_done == 4 and len(client.lrs) == 4
+
+
+# --- v3: --init_from (mock service only; no training run) -----------------------------------
+
+class _InitService:
+    def __init__(self):
+        self.calls = []
+
+    def create_training_client_from_state(self, path):
+        self.calls.append(('state', path))
+        return _Future('state-client')
+
+    def create_training_client_from_state_with_optimizer(self, path):
+        self.calls.append(('resume', path))
+        return _Future('resume-client')
+
+    def create_lora_training_client(self, base_model, rank):
+        self.calls.append(('lora', base_model))
+        return _Future('lora-client')
+
+
+def _args(**kw):
+    import argparse
+    return argparse.Namespace(**{'model': 'Qwen/Qwen3.6-35B-A3B', 'rank': 32, 'init_from': None, **kw})
+
+
+def test_init_from_loads_the_state_with_a_fresh_optimizer():
+    svc = _InitService()
+    path = 'tinker://run:train:0/weights/final'
+    assert train_sft.make_client(svc, _args(init_from=path), None) == ('state-client', 0)
+    assert svc.calls == [('state', path)]
+
+
+def test_own_checkpoint_resumes_before_init_from():
+    import types
+    svc = _InitService()
+    resume = types.SimpleNamespace(batch=7, state_path='tinker://mine/weights/step00007')
+    assert train_sft.make_client(svc, _args(init_from='tinker://run/weights/final'), resume) == ('resume-client', 7)
+    assert svc.calls == [('resume', 'tinker://mine/weights/step00007')]
+
+
+def test_no_init_from_is_a_fresh_lora():
+    svc = _InitService()
+    assert train_sft.make_client(svc, _args(), None) == ('lora-client', 0)
+
+
+def test_sampler_path_is_refused_before_any_work(capsys):
+    code = train_sft.main(['--init_from', 'tinker://run:train:0/sampler_weights/final', '--estimate-only'])
+    assert code == 7 and 'sampler_weights' in capsys.readouterr().err
+    assert train_sft.check_init_from('tinker://run/weights/final') is None
+    assert train_sft.check_init_from('/local/weights/final')

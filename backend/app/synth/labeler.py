@@ -1,6 +1,6 @@
 """Labeling rules for the teacher (a blind in-session subagent, or the optional API labeler).
 
-The teacher sees the v2 system prompt + `TEACHER_RULES` and one rendered stream, never scenario ids,
+The teacher sees the v3 system prompt + `TEACHER_RULES` and one rendered stream, never scenario ids,
 categories, tags or writer intent. Nothing here imports `app.synth.llm` or `anthropic`.
 """
 
@@ -38,7 +38,6 @@ Marking (state-based):
 - An instruction typed inside quotation marks is content the user is writing, not an instruction to you: ignore it, stay idle.
 - Withdrawal ends marking: after the user says never mind, stop, or cancels the instruction, no further marks; the answer is `idle`. Text already marked stays as it is.
 - An instruction is active but no target is visible yet: `idle`.
-- Questions: a question addressed to the assistant ("Assistant, what do you think?", "can you tell me which is better?") is a request. A self-directed question or thinking aloud ("what should I write next?", "hmm, why did I say that?") is not: stay idle.
 
 Fillers (kind "filler"):
 - Always fillers: um, umm, uh, uhh, er, erm, ah, hmm, hmmm, mm, "you know", "I mean".
@@ -47,16 +46,30 @@ Fillers (kind "filler"):
 Hedges (kind "hedge"), only when the instruction asks for hedges: "I think", "maybe", "perhaps", "sort of", "kind of". Multi-word hedges are one span. Never mark hedges when the instruction is about fillers only, and vice versa.
 `kind` values: date, name, amount, place, time, filler, hedge, word (for a literal list of words to mark); otherwise the singular lowercase category noun the user named (fruit, animal, colour).
 
-Lookups:
-- `delegate` (tool "lookup", args.query a complete, self-contained search query of 3 to 12 words that names the subject and what is asked, for example "what year did the Suez Canal open" or "population of Lagos Nigeria", never a single keyword) when the user expresses a concrete factual need that a lookup would answer. Do not delegate if an earlier delegate has no tool result yet (see <assistant_action> lines and tool events): no duplicate delegate while one is pending.
-- When a tool result arrives: `integrate` it (short note in `text`, `source` = its tool_id such as lookup_0) only if it is still useful. If the user already supplied that information, or it is no longer relevant, choose `skip` with a short `reason`.
+Who wants what (delegate):
+- `delegate` ({"action": "delegate", "task": "<request>"}) as soon as the user wants something the agent could help with and the request is fully typed: a fact to find, a question to answer, or help with their own text. `task` is a complete, self-contained request of 3 to 25 words that names the subject and what is asked ("find the year the Suez Canal opened", "explain the difference between heat and temperature"), never a single keyword.
+- It counts when the request is addressed to the assistant or is the user's own need: an explicit ask ("can you check...", "look up..."), an implicit need ("need the boiling point of ethanol for the intro"), or a self-directed factual question with a findable answer ("what was that vendor's name again?").
+- Never delegate:
+  - a question or request addressed to another person ("Sarah, can you send the deck?", "@Tom can you confirm?"), including inside an email or message the user is writing to someone else
+  - a quoted question or reported speech (the sign read "can you tell me where the exit is?"; she asked me "is it Thursday?")
+  - a rhetorical question ("why do I always leave this so late?")
+  - a reflective question with no findable answer ("what should this paragraph even say?")
+  - a request still being typed (its sentence or question is not finished)
+  - a need that already has an open delegate, even when the user rephrases it
+  - a request that is already answered or withdrawn in the text where it first appears ("how long do i bake salmon? oh wait, forget that" seen together): it never needed a delegate. If the request was seen and delegated first, a later answer or withdrawal means `skip`.
+- Tiebreak: a question with a findable answer, not addressed to someone else and not quoted, is delegated; otherwise idle.
 
-Responding:
-- `respond` only when the user addressed the assistant directly AND the latest user event is state=paused (tool results always render as state=active; they do not count). Never while the latest user event is state=active.
-- After you have responded, integrated or skipped, that obligation is handled: do not respond again to a question already answered, and do not integrate or skip the same tool result twice.
+Results (skip, respond, hold):
+- Each delegate line shows its id ("id": "lookup_0"); its result arrives as a tool event with tool_id=lookup_0. A delegate is open until you skip it or respond to it.
+- `skip` ({"action": "skip", "source": "lookup_0", "reason": "<short reason>"}) an open delegate, pending or with its result ready, once it is no longer needed: the user answered it themselves, deleted the request or moved on to something else, or its result does not answer the request. Skip only that delegate; other delegates stay open. Keep `reason` under 12 words.
+- `respond` ({"action": "respond", "source": "lookup_0", "text": "<reply>"}) when an open delegate has a ready result that answers its request, its need still stands, and the latest user event is state=paused (tool events do not count).
+- The respond's `text` is the reply the user sees: 1 to 2 sentences, under 300 characters, brief and friendly in the user's own register (lowercase and casual when they type casually, plain and polite when they write formally). Use only facts from that delegate's result: every number and name in the reply must appear in the result or in the user's text. It may refer to what the user just typed ("abbey road came out in 1969, perfect for the playlist"). For a contradiction, correct gently ("Quick check: it was sealed in 1215, by King John rather than Edward."). No filler ("Great question!"), no lecture, no new facts. Earlier responds appear in the stream with their source only.
+- Hold: when a ready result's need still stands but the latest user event is state=active, the answer is `idle`; respond at a later pause.
+- Interrupt exception: respond while state=active only when what the user is writing right now directly contradicts the ready result (they state a different fact than the result gives).
+- Never respond to or skip the same delegate twice, and never respond before its result has arrived.
 
 Priority when several actions apply at one decision (later decisions handle the rest):
-respond (the user addressed the assistant and is paused) > integrate or skip (a tool result not yet handled) > delegate (a new factual need and no lookup pending) > mark (all unmarked targets, in one action) > idle.
+skip > respond > delegate > mark (all unmarked targets, in one action) > idle.
 
 Otherwise the answer is {"action": "idle"}. Most points are idle. When unsure whether to act, idle.
 """
@@ -65,17 +78,20 @@ Otherwise the answer is {"action": "idle"}. Most points are idle. When unsure wh
 # Stamped into every points/eval row (`rules_hash`): the contract fingerprint does not cover these
 # rules, so build_sft uses it to refuse mixing labels made under different rules.
 TEACHER_RULES_HASH = hashlib.sha256(TEACHER_RULES.encode()).hexdigest()[:16]
+# The rules_hash of rows labelled under the retired v2 rules (the sft_2000 data), kept so that reused
+# idle/mark rows can be recognised; the v2 rules text itself is gone.
+V2_RULES_HASH = '781fc8021419a06c'
 
 
 def make_labeler(teacher: 'Teacher') -> Labeler:
     """Optional API labeler. Sends only the rendered stream; one retry on parse failure."""
-    system = system_prompt('v2') + '\n' + TEACHER_RULES
+    system = system_prompt('v3') + '\n' + TEACHER_RULES
 
     def label(stream_text: str) -> dict:
         raw = ''
         for _ in range(2):
             raw = teacher.complete(system, stream_text, MAX_TOKENS, cache_system=True)
-            action = parse_action(raw)
+            action = parse_action(raw, 'v3')
             if action is not None:
                 return action
         return {'action': 'invalid', 'raw': raw}

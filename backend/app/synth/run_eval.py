@@ -41,7 +41,7 @@ import sys
 from pathlib import Path
 
 from ..budget import TRAINED_BASE_MODEL
-from ..schema import ACTIONS, PROMPT_VERSIONS, mark_spans, parse_action, render_prior_mark
+from ..schema import ACTIONS, PROMPT_VERSIONS, actions_for, mark_spans, parse_action, render_prior_mark
 from ..tinker_policy import normalize_scores
 from ..trained_policy import PromptTooLong, safe_reason
 from .score import score
@@ -49,7 +49,7 @@ from .spend import SpendLedger
 
 # USD per 1M tokens for Qwen3.6-35B-A3B on Tinker. Task 9 will formalise PRICES.
 TINKER_PRICES = {'prefill': 0.45, 'sample': 1.335}
-PROMPT_OVERHEAD_TOKENS = 450  # system prompt, chat template and prefill around the stream
+from .points import PROMPT_OVERHEAD_TOKENS  # system prompt (v3, the largest), chat template and prefill
 COMPLETION_TOKENS = 60  # sampled tokens per non-idle completion, upper-side guess
 MAX_UNCONFIRMED_USD = 1.0
 ROOT = Path(__file__).resolve().parents[3]
@@ -134,27 +134,28 @@ def make_transport(sampler: str, budget: float = MAX_UNCONFIRMED_USD):
     return TrainedTransport(store, max_usd=Decimal(str(budget)))
 
 
-async def predict(transport, stream_text: str) -> dict | None:
+async def predict(transport, stream_text: str, version: str = 'v2') -> dict | None:
+    """The transport scores the six app names; v3 takes the argmax over its five (integrate is ignored)."""
     prefix = transport.prefix(stream_text)
     scores = normalize_scores(await transport.score_names(prefix)).logprobs
-    scores = [scores[a] for a in ACTIONS]
-    name = ACTIONS[max(range(len(ACTIONS)), key=lambda i: scores[i])]
+    names = actions_for(version)
+    name = max(names, key=lambda a: scores[a])
     if name == 'idle':
         return {'action': 'idle'}
-    parsed = parse_action(await transport.complete(prefix, name))
+    parsed = parse_action(await transport.complete(prefix, name), version)
     return parsed if parsed is not None and parsed['action'] == name else None
 
 
-async def run(transport, rows: list[dict]) -> dict:
+async def run(transport, rows: list[dict], version: str = 'v2') -> dict:
     """Predictions plus `failed` and `too_long` bookkeeping; raises SystemExit on an early abort."""
-    await asyncio.wait_for(transport.prepare(), timeout=45)
+    await asyncio.wait_for(transport.prepare(), timeout=getattr(transport, 'prepare_timeout_s', 45))
     out, too_long = [], []
     failed = {'count': 0, 'reasons': {}}
     first_classes: list[str | None] = []
     for r in rows:
         cls = None
         try:
-            action = await predict(transport, r['stream_text'])
+            action = await predict(transport, r['stream_text'], version)
         except PromptTooLong:
             too_long.append(r['point_id'])
             continue
@@ -182,10 +183,12 @@ def main(argv: list[str] | None = None, transport_factory=None) -> int:
     ap.add_argument('--sampler', default='', help='tinker:// path; default env/.env TINKER_SAMPLER_PATH')
     ap.add_argument('--out', required=True, type=Path)
     ap.add_argument('--prompt-version', choices=PROMPT_VERSIONS, required=True,
-                    help='system prompt scored with (v1: the vendored prompt of the friend checkpoint; v2: ours)')
+                    help='system prompt scored with (v1: the friend checkpoint; v2: sft_2000; v3: the v3 data)')
     ap.add_argument('--list', action='store_true', help='print the plan and estimate; make no calls')
     ap.add_argument('--max-points', type=int)
     ap.add_argument('--yes', action='store_true', help='allow a run estimated over $1')
+    ap.add_argument('--backend', choices=('tinker', 'modal'), default='tinker',
+                    help='tinker: the --sampler checkpoint; modal: the model served by serving/modal_serve.py (.env MODAL_*)')
     args = ap.parse_args(argv)
     rows = [json.loads(l) for l in args.eval.read_text().splitlines() if l.strip()]
     if args.max_points is not None:
@@ -196,25 +199,34 @@ def main(argv: list[str] | None = None, transport_factory=None) -> int:
         rows = [{**r, 'stream_text': v1_stream(r['stream_text'])} for r in rows
                 if (r.get('condition') or {}).get('moment') != 'followup']
     est = estimate(rows)
-    print(f'prompt version: {args.prompt_version}')
+    print(f'prompt version: {args.prompt_version}; backend: {args.backend}')
     if excluded:
         print(f'excluded follow-up points: {len(excluded)} (a v1 app never makes them)')
     print_estimate(est)
     if args.list:
         return 0
-    check_estimate(est, args.yes)
-    if transport_factory is None:
-        from dotenv import load_dotenv
-        load_dotenv(ROOT / '.env')  # the sampler path may live only there; never printed
-        sampler = args.sampler or os.getenv('TINKER_SAMPLER_PATH', '')
+    if args.backend == 'modal':  # billed as Modal GPU time, not Tinker tokens: no estimate gate, no ledger entry
+        if transport_factory is None:
+            from dotenv import load_dotenv
+            load_dotenv(ROOT / '.env')
+            from ..modal_transport import ModalTransport
+            transport = ModalTransport(None)
+        else:
+            transport = transport_factory('modal', 0.0)
     else:
-        sampler = args.sampler
-    if not sampler:
-        raise SystemExit('give --sampler or set TINKER_SAMPLER_PATH (in the environment or .env)')
-    transport = (transport_factory or make_transport)(sampler, budget_usd(est['usd'], args.yes))
-    record_estimated_spend(f'tinker:eval-{args.eval.stem}', est['usd'], LEDGER_PATH)
+        check_estimate(est, args.yes)
+        if transport_factory is None:
+            from dotenv import load_dotenv
+            load_dotenv(ROOT / '.env')  # the sampler path may live only there; never printed
+            sampler = args.sampler or os.getenv('TINKER_SAMPLER_PATH', '')
+        else:
+            sampler = args.sampler
+        if not sampler:
+            raise SystemExit('give --sampler or set TINKER_SAMPLER_PATH (in the environment or .env)')
+        transport = (transport_factory or make_transport)(sampler, budget_usd(est['usd'], args.yes))
+        record_estimated_spend(f'tinker:eval-{args.eval.stem}', est['usd'], LEDGER_PATH)
     transport.prompt_version = args.prompt_version  # TrainedTransport.prefix renders with it
-    res = asyncio.run(run(transport, rows))
+    res = asyncio.run(run(transport, rows, args.prompt_version))
     skipped = set(res['too_long'])
     scored = [r for r in rows if r['point_id'] not in skipped]
     result = {'eval': str(args.eval), 'prompt_version': args.prompt_version, 'estimate': est,
@@ -224,7 +236,10 @@ def main(argv: list[str] | None = None, transport_factory=None) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=1))
     o = result['scores']['overall']
-    for k in ('mark_recall', 'false_mark_rate', 'mark_precision', 'idle_correctness'):
+    keys = ('mark_recall', 'false_mark_rate', 'mark_precision', 'idle_correctness')
+    if args.prompt_version == 'v3':
+        keys += ('hold_correctness', 'source_accuracy', 'reply_grounded')
+    for k in keys:
         print(f'{k}: {o[k]["value"]} (n={o[k]["n"]})')
     print(f'failed: {res["failed"]["count"]}, too long: {len(skipped)}')
     if res['failed']['count'] > MAX_FAILED_SHARE * (len(rows) - len(skipped)):

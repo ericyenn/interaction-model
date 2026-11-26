@@ -17,7 +17,7 @@ def mark(span, kind='filler'):
     return {'action': 'mark', 'kind': kind, 'span': span, 'style': 'highlight'}
 
 
-DELEGATE = {'action': 'delegate', 'tool': 'lookup', 'args': {'query': 'capital of Egypt'}}
+DELEGATE = {'action': 'delegate', 'task': 'capital of Egypt'}
 BASE = stream([ev(0, 'underline every um please. so um this is “great” stuff')])
 
 
@@ -66,36 +66,9 @@ def test_contained_span_allowed_when_it_also_occurs_elsewhere():
     assert check_point(s, mark('you')) == []
 
 
-def test_respond_rejected_while_latest_event_active():
-    s = stream([ev(0, 'hey assistant what is up')])
-    assert check_point(s, {'action': 'respond', 'text': 'hi'})
-    paused = stream([ev(0, 'hey assistant what is up'), ev(1, '', state='paused')])
-    assert check_point(paused, {'action': 'respond', 'text': 'hi'}) == []
-
-
-def test_second_delegate_while_pending_rejected_until_tool_event():
-    pending = stream([ev(0, 'need capital of egypt'), ev(1, 'and more')], [PriorAction(0, DELEGATE)])
-    assert check_point(pending, DELEGATE)
-    done = stream([ev(0, 'need capital of egypt'),
-                   ev(1, 'Cairo', source='tool', tool_id='lookup_0', status='lookup_ready')],
-                  [PriorAction(0, DELEGATE)])
-    assert check_point(done, DELEGATE) == []
-
-
-def test_delegate_needs_query():
-    assert check_point(BASE, {'action': 'delegate', 'tool': 'lookup', 'args': {'query': ' '}})
-    assert check_point(BASE, {'action': 'delegate', 'tool': 'lookup', 'args': {}})
-
-
-def test_integrate_and_skip_need_known_tool_id():
-    s = stream([ev(0, 'capital of egypt'),
-                ev(1, 'Cairo', source='tool', tool_id='lookup_0', status='lookup_ready')])
-    ok = {'action': 'integrate', 'text': 'Cairo.', 'source': 'lookup_0'}
-    assert check_point(s, ok) == []
-    assert check_point(s, {**ok, 'source': 'lookup_7'})
-    assert check_point(BASE, ok)
-    assert check_point(s, {'action': 'skip', 'reason': 'already known'}) == []
-    assert check_point(BASE, {'action': 'skip', 'reason': 'x'})
+def test_delegate_needs_task():
+    assert check_point(BASE, {'action': 'delegate', 'task': ' '})
+    assert check_point(BASE, {'action': 'delegate'})
 
 
 def test_idle_with_extras_and_bad_shapes_rejected():
@@ -105,28 +78,6 @@ def test_idle_with_extras_and_bad_shapes_rejected():
     assert check_point(BASE, {'action': 'mark', 'span': 'um'})
     assert check_point(BASE, 'idle')
     assert check_point(BASE, {})
-
-
-def test_respond_uses_latest_user_event_not_tool_result():
-    tool = ev(2, 'Cairo', source='tool', tool_id='lookup_0', status='lookup_ready')
-    paused = stream([ev(0, 'assistant, what is it?'), ev(1, '', state='paused'), tool])
-    assert check_point(paused, {'action': 'respond', 'text': 'hi'}) == []
-    active = stream([ev(0, 'assistant, what is it?'), ev(1, 'more words'), tool])
-    assert check_point(active, {'action': 'respond', 'text': 'hi'})
-
-
-def test_repeated_integrate_or_skip_rejected():
-    tool = ev(1, 'Cairo', source='tool', tool_id='lookup_0', status='lookup_ready')
-    done = {'action': 'integrate', 'text': 'Cairo.', 'source': 'lookup_0'}
-    s = stream([ev(0, 'capital'), tool, ev(2, 'later', state='paused')], [PriorAction(1, done)])
-    assert check_point(s, done)
-    assert check_point(s, {'action': 'skip', 'reason': 'x'})
-    s2 = stream([ev(0, 'capital'), tool], [PriorAction(1, {'action': 'skip', 'reason': 'known'})])
-    assert check_point(s2, done)
-
-
-def test_delegate_tool_must_be_lookup():
-    assert check_point(BASE, {**DELEGATE, 'tool': 'search'})
 
 
 def test_mark_span_only_inside_longer_word_rejected():
@@ -243,21 +194,20 @@ def test_multi_span_needs_kind_and_highlight():
 
 def test_extra_keys_rejected_and_named_for_every_action():
     tool = stream([ev(0, 'capital of egypt'), ev(1, 'Cairo', source='tool', tool_id='lookup_0', status='lookup_ready'),
-                   ev(2, '', state='paused')])
+                   ev(2, '', state='paused')], [PriorAction(0, {**DELEGATE, 'id': 'lookup_0'})])
     cases = [(BASE, {**mark('um'), 'note': 'x'}), (BASE, {**marks(['um']), 'note': 'x'}),
              (BASE, {**DELEGATE, 'note': 'x'}),
-             (tool, {'action': 'integrate', 'text': 'Cairo.', 'source': 'lookup_0', 'note': 'x'}),
-             (tool, {'action': 'skip', 'reason': 'known', 'source': 'lookup_0'}),
-             (tool, {'action': 'respond', 'text': 'hi', 'note': 'x'})]
+             (tool, {'action': 'skip', 'source': 'lookup_0', 'reason': 'known', 'note': 'x'}),
+             (tool, {'action': 'respond', 'source': 'lookup_0', 'text': 'hi', 'note': 'x'})]
     for s, action in cases:
         problems = check_point(s, action)
-        extra = 'source' if action['action'] == 'skip' else 'note'
+        extra = 'note'
         assert any('extra keys' in p and extra in p for p in problems), (action, problems)
-    assert check_point(tool, {'action': 'skip', 'reason': 'known'}) == []
+    assert check_point(tool, {'action': 'respond', 'source': 'lookup_0', 'text': 'hi'}) == []
 
 
 def test_key_order_alone_is_not_a_problem():
-    scrambled = {'args': {'query': 'capital of Egypt'}, 'tool': 'lookup', 'action': 'delegate'}
+    scrambled = {'task': 'capital of Egypt', 'action': 'delegate'}
     assert check_point(BASE, scrambled) == []
 
 
@@ -267,8 +217,8 @@ def test_span_with_surrounding_whitespace_rejected_and_named(span):
     assert any(repr(span) in p and 'whitespace' in p for p in problems)
 
 
-def test_delegate_query_must_be_more_than_a_keyword():
-    one = check_point(BASE, {'action': 'delegate', 'tool': 'lookup', 'args': {'query': 'suez'}})
+def test_delegate_task_must_be_more_than_a_keyword():
+    one = check_point(BASE, {'action': 'delegate', 'task': 'suez'})
     assert any('at least 3 words' in p for p in one)
     assert not any('words' in p for p in check_point(BASE, DELEGATE))
 

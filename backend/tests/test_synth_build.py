@@ -12,7 +12,7 @@ from app.synth.build import (assert_coverage, build_sft, dedupe_against_eval, ge
 from app.synth.labeler import TEACHER_RULES_HASH
 from app.synth.scenarios import COVERAGE, Scenario, scenario_to_json
 
-FP = contract_fingerprint()
+FP = contract_fingerprint('v3')
 RH = TEACHER_RULES_HASH
 IDLE = {'action': 'idle'}
 MARK = {'action': 'mark', 'kind': 'name', 'span': 'x', 'style': 'underline'}
@@ -150,12 +150,12 @@ def test_long_doc_cap(tmp_path):
 
 
 def test_every_assistant_message_parses_and_chat_shape(tmp_path):
-    rows = varied(6, 6) + [pt('d', 0, words(8, 'd'), {'action': 'delegate', 'tool': 'search', 'args': {'query': 'capital of austria'}})]
+    rows = varied(6, 6) + [pt('d', 0, words(8, 'd'), {'action': 'delegate', 'task': 'capital of austria'})]
     res, train, _ = sft(tmp_path, rows)
     for r in train:
         assert r['messages'][-1]['role'] == 'assistant'
         if r['kind'] == 'interaction':
-            assert parse_action(r['messages'][-1]['content']) is not None
+            assert parse_action(r['messages'][-1]['content'], 'v3') is not None
             assert r['messages'][0]['role'] == 'system' and r['tag'] == 'cat'
 
 
@@ -400,8 +400,8 @@ def test_generate_refuses_rerun_and_overwrite_clears_stale_labels(tmp_path):
 
 # ---------- canonical v2 labels and prompt version ----------
 
-def test_sft_writes_legacy_span_gold_as_canonical_v2_and_uses_v2_prompt(tmp_path):
-    from app.schema import SYSTEM_PROMPT_V2
+def test_sft_writes_legacy_span_gold_as_canonical_and_uses_v3_prompt(tmp_path):
+    from app.schema import SYSTEM_PROMPT_V3
     legacy = {'action': 'mark', 'kind': 'filler', 'span': 'x', 'style': 'highlight'}
     rows = varied(0, 6)
     for r in rows:
@@ -411,18 +411,7 @@ def test_sft_writes_legacy_span_gold_as_canonical_v2_and_uses_v2_prompt(tmp_path
     assert marks
     for r in marks:
         assert r['messages'][-1]['content'] == '{"action": "mark", "kind": "filler", "spans": ["x"], "style": "highlight"}'
-        assert r['messages'][0] == {'role': 'system', 'content': SYSTEM_PROMPT_V2}
-
-
-def test_sft_refuses_any_prompt_version_but_v2(tmp_path):
-    # final review 15: a v1 prompt over v2-rendered streams and v2 targets is a footgun, so it is refused
-    rows = varied(0, 6)
-    for version in ('v1', 'v9'):
-        with pytest.raises(ValueError, match='v2'):
-            sft(tmp_path, rows, prompt_version=version)
-    with pytest.raises(SystemExit):
-        build.main(['sft', '--points', 'p', '--out-train', 't', '--out-eval', 'e', '--tags', 'g',
-                    '--prompt-version', 'v1'])
+        assert r['messages'][0] == {'role': 'system', 'content': SYSTEM_PROMPT_V3}
 
 
 def test_sft_eval_rows_carry_canonical_gold(tmp_path):
@@ -541,13 +530,13 @@ def test_cli_profile_flag(tmp_path, monkeypatch):
 
 def test_sft_targets_are_canonical_for_scrambled_and_extra_key_gold(tmp_path):
     rows = varied(2, 2)
-    rows.append(pt('d', 0, words(8, 'd'), {'args': {'query': 'capital of austria'}, 'tool': 'lookup', 'action': 'delegate'}))
+    rows.append(pt('d', 0, words(8, 'd'), {'task': 'capital of austria', 'action': 'delegate', 'z': 1}))
     rows.append(pt('k', 0, words(8, 'k'), {'reason': 'x', 'source': 'lookup_0', 'action': 'skip'}))
     rows.append(pt('m', 0, words(8, 'm'), {'style': 'highlight', 'spans': ['m1'], 'kind': 'word', 'action': 'mark', 'z': 1}))
     _, train, _ = sft(tmp_path, rows)
     got = {r['id']: r['messages'][-1]['content'] for r in train if r['kind'] == 'interaction'}
-    assert got['d:0'] == '{"action": "delegate", "tool": "lookup", "args": {"query": "capital of austria"}}'
-    assert got['k:0'] == '{"action": "skip", "reason": "x"}'
+    assert got['d:0'] == '{"action": "delegate", "task": "capital of austria"}'
+    assert got['k:0'] == '{"action": "skip", "source": "lookup_0", "reason": "x"}'
     assert got['m:0'] == '{"action": "mark", "kind": "word", "spans": ["m1"], "style": "highlight"}'
 
 
@@ -629,7 +618,7 @@ def test_generate_kill_and_resume_equals_an_uninterrupted_run(tmp_path):
     resumed = gen(tmp_path, sp, lambda f: asked.append(f.name) or hook(f), 'b', 'wb', resume=True)
     assert read(full) == read(resumed)
     assert (tmp_path / 'wa' / 'answers.jsonl').read_text() == (tmp_path / 'wb' / 'answers.jsonl').read_text()
-    assert asked[0] == 'round_005.jsonl'  # round 4 was written but never answered; rounds 1-3 replay locally
+    assert asked[0] == 'round_004.jsonl'  # round 4 was written but never answered: re-exported; rounds 1-3 replay
     rep = json.loads((tmp_path / 'a' / 'report.json').read_text())
     assert len(asked) == rep['labeling']['rounds'] - 3
 

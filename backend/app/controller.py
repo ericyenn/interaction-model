@@ -6,7 +6,7 @@ from .action_map import lookup_alias, relocate_mark
 from .contract import FOLLOWUP_CAP
 from .contracts import Action, Decision, Effect, EffectAck, InputEvent, Snapshot, Tool, uid, utf16_len, validate_span
 from .fixture_policy import FixturePolicy
-from .schema import PROMPT_VERSIONS, canonical_action, mark_spans
+from .schema import APP_PROMPT_VERSIONS as PROMPT_VERSIONS, canonical_action, mark_spans
 from .stream import StreamBuilder
 from .trained_policy import RENDER_MAX_CHARS, TrainedPolicy, TrainedTransport, safe_reason
 
@@ -17,6 +17,7 @@ CLEARED='Box cleared; stream restarted'
 TRUNCATED='Stream truncated: oldest events dropped to fit the prompt limit'
 LEGACY_INPUT={'schema_version','prompt','prompt_version'}  # prompt-bar fields are ignored
 TRAINED_FACT_MAX=300
+V3_MAX_PENDING=3  # lookups in flight at once (v3 allows several)
 
 
 def map_spans(old,new,spans):
@@ -78,7 +79,7 @@ class Controller:
         self.store=store
         self.clock=clock
         # 'tinker' is the fine-tuned checkpoint; the old baseline TinkerPolicy is no longer wired here.
-        self.policy=policy or (FixturePolicy() if source=='fixture' else TrainedPolicy(TrainedTransport(store),prompt_version))
+        self.policy=policy or (FixturePolicy() if source=='fixture' else TrainedPolicy(self._transport(store),prompt_version))
         # Trained-style policies take decide(snapshot, stream_text); fixture-style take decide(snapshot).
         self.reads_stream=len(inspect.signature(self.policy.decide).parameters)>=2
         self.search=search
@@ -109,7 +110,8 @@ class Controller:
             for t in s['tools']:
                 if t['state']=='pending':
                     t.update(state='failed',reason='Search interrupted by server restart; not retried')
-                    self._tool_result(lookup_alias(s['tools'],t['id']),t['reason'],'lookup_failed')
+                    if self.prompt_version!='v3':
+                        self._tool_result(lookup_alias(s['tools'],t['id']),t['reason'],'lookup_failed')
             self.state['status']='Restored · paused'
         else:
             session_id=uid()
@@ -119,6 +121,12 @@ class Controller:
             store.create_session(session_id,self.state)
         self.publish('session',{'source':source})
 
+    @staticmethod
+    def _transport(store):
+        """Tinker (default) or the Modal-served model, by INFERENCE_BACKEND."""
+        from .modal_transport import ModalTransport,inference_backend
+        return ModalTransport(store) if inference_backend()=='modal' else TrainedTransport(store)
+
     def warm(self):
         """Prepare the trained transport in the background, so the first decision does not
         pay the cold start. Errors are dropped: the first decision prepares again and shows
@@ -126,11 +134,16 @@ class Controller:
         transport=getattr(self.policy,'transport',None)
         if self.closed or self.warmer is not None or transport is None or not hasattr(transport,'prepare'):
             return
+        if self.prompt_version=='v3' and self.search is None and self.state['source']=='tinker':
+            from .agent import AnswerAgent
+            self.search=AnswerAgent(self.store)  # warmed too, so the first lookup skips the cold start
+        clients=[transport]+([self.search] if hasattr(self.search,'prepare') else [])
         async def run():
-            try:
-                await asyncio.wait_for(transport.prepare(),timeout=45)
-            except Exception:
-                pass
+            for client in clients:
+                try:
+                    await asyncio.wait_for(client.prepare(),timeout=getattr(client,'prepare_timeout_s',45))
+                except Exception:
+                    pass
         self.warmer=asyncio.create_task(run())
 
     def publish(self,kind,payload):
@@ -233,7 +246,7 @@ class Controller:
         """One more decision on the unchanged stream, whose only difference is the prior action
         just recorded: v2 prompts only, live mode only, at most FOLLOWUP_CAP in a row (the count
         resets on a new snapshot, a tool result or a restore)."""
-        if self.prompt_version!='v2' or self.followups_left<=0 or self.closed or self.state['snapshot']['mode']!='live':
+        if self.prompt_version not in ('v2','v3') or self.followups_left<=0 or self.closed or self.state['snapshot']['mode']!='live':
             return
         self.followups_left-=1
         self.schedule()
@@ -290,7 +303,7 @@ class Controller:
         restarts=self.stream.restarts
         appended=self._observe(now)
         cleared=self.stream.restarts>restarts and not self.stream.text.strip()
-        if old_text!=s['text']:
+        if old_text!=s['text'] and self.prompt_version!='v3':  # v3: the model decides when to skip
             for tool in s['tools']:
                 if tool['state'] in ('pending','ready') and tool['context_text'] and tool['context_text'] not in s['text']:
                     tool.update(state='skipped',reason='Original unresolved context was removed')
@@ -360,7 +373,7 @@ class Controller:
         transport=getattr(self.policy,'transport',None)
         try:
             if transport is not None and hasattr(transport,'fit'):
-                await asyncio.wait_for(transport.prepare(),timeout=45)
+                await asyncio.wait_for(transport.prepare(),timeout=getattr(transport,'prepare_timeout_s',45))
                 # Re-read after the await so the snapshot and the stream describe the same text.
                 snapshot=self._snapshot()
                 if not snapshot.text.strip():
@@ -397,11 +410,14 @@ class Controller:
         elif decision.action is None:
             self.state['status']=decision.reason or 'Decision unavailable'
         elif (snapshot.generation,snapshot.prompt_version)!=(s['generation'],s['prompt_version']) or (
-                snapshot.revision!=s['revision'] and decision.action.kind!='mark'):
+                snapshot.revision!=s['revision'] and decision.action.kind!='mark' and not (
+                    self.prompt_version=='v3' and decision.action.kind in ('delegate','skip','respond'))):
+            # v3 delegate/skip/respond still hold when the writer kept typing during the decision
+            # (decisions take seconds; the model can skip a delegate the new text makes moot)
             recorded.update(outcome='blocked',reason='State changed while the model was working')
         else:
             try:
-                if snapshot.revision!=s['revision']:
+                if snapshot.revision!=s['revision'] and decision.action.kind=='mark':
                     # Only the text moved while the model worked: re-find the marked word in
                     # the current text, so live marks land while the writer keeps typing.
                     moved=self._relocate_all(decision)
@@ -486,6 +502,8 @@ class Controller:
         elif action.kind=='integrate' and action.destination=='document':
             # The one-box policies never edit the document; the editor-side code stays for replay.
             raise ValueError('Document edits are not available')
+        elif self.prompt_version=='v3' and action.kind in ('delegate','skip','respond'):
+            self._execute_v3(action,recorded)
         elif action.kind=='delegate':
             normalized=' '.join(action.query.lower().split())
             if any(t['state']=='pending' or ' '.join(t['query'].lower().split())==normalized for t in s['tools']):
@@ -544,9 +562,56 @@ class Controller:
             self.publish('card',card)
             recorded.update(outcome='executed',reason='Responded')
 
+    def _execute_v3(self,action,recorded):
+        """v3 delegate / skip / respond. Each delegate gets the next `lookup_N` (shown on its prior
+        line); skip and respond name theirs. Mirrors the training simulator (synth/points.py `_finish_v3`)."""
+        s=self.state['snapshot']
+        tools=s['tools']
+        if action.kind=='delegate':
+            normalized=' '.join(action.query.lower().split())
+            if any(t['state'] in ('pending','ready') and ' '.join(t['query'].lower().split())==normalized for t in tools):
+                raise ValueError('This lookup is already open')
+            if sum(t['state']=='pending' for t in tools)>=V3_MAX_PENDING:
+                raise ValueError(f'{V3_MAX_PENDING} lookups already pending')
+            tool=Tool(query=action.query,provenance='model',context_revision=s['revision'],context_text=s['text'][-200:])
+            tools.append(tool.model_dump())
+            self._record_dict({'action':'delegate','task':action.query,'id':lookup_alias(tools,tool.id)})
+            self.publish('tool-start',tool.model_dump())
+            recorded.update(outcome='executed',reason='Background lookup started')
+            task=asyncio.create_task(self.lookup(tool))
+            self.tool_tasks.add(task); task.add_done_callback(self.tool_tasks.discard)
+            return
+        tool=next((t for t in tools if t['id']==action.lookup_id),None)
+        if tool is None:
+            raise ValueError('Unknown lookup')
+        alias=lookup_alias(tools,tool['id'])
+        if action.kind=='skip':
+            if tool['state'] not in ('pending','ready','failed'):  # a failed one is still open to the model
+                raise ValueError('Lookup is not open')
+            tool.update(state='skipped',reason=action.reason)
+            self._record_dict({'action':'skip','source':alias,'reason':action.reason})
+            recorded.update(outcome='executed',reason=action.reason)
+        else:
+            if tool['state']!='ready':
+                raise ValueError('Lookup has no ready result')
+            if not action.text.strip():
+                raise ValueError('Reply text is empty')
+            # No typing hold: the model interrupts only when the text contradicts the result.
+            card=dict(id=uid(),text=action.text,source=None,query=tool['query'])
+            self.state['cards'].append(card)
+            tool['state']='surfaced'
+            self._record_dict({'action':'respond','source':alias,'text':action.text})
+            self.publish('card',card)
+            recorded.update(outcome='executed',reason='Responded')
+        if any(t['state'] in ('pending','ready') for t in tools):
+            self._request_followup()  # another lookup is still open: decide again (as in training)
+
     async def lookup(self,tool):
         try:
-            if self.search is None:
+            if self.search is None and self.prompt_version=='v3' and self.state['source']=='tinker':
+                from .agent import AnswerAgent
+                self.search=AnswerAgent(self.store)
+            elif self.search is None:
                 from .search import SearchAdapter
                 self.search=SearchAdapter(self.store,self.state['source'])
             result=await self.search.search(tool)
@@ -556,8 +621,21 @@ class Controller:
             return
         current=next((t for t in self.state['snapshot']['tools'] if t['id']==tool.id),None)
         if current is None or current['state']!='pending':
-            return
+            return  # skipped (or gone) while it ran: the result is dropped
         s=self.state['snapshot']
+        if self.prompt_version=='v3':
+            current.update(result.model_dump())
+            if current['state']=='ready' and not current['answer']:  # a search-style result: its top excerpt
+                current['answer']=current['sources'][0]['excerpt'] if current['sources'] else ''
+                if not current['answer']:
+                    current.update(state='failed',reason='Lookup returned no answer')
+            if current['state']=='ready':
+                # as in training: the answer sentence alone; a failed lookup adds nothing and triggers nothing
+                self._tool_result(lookup_alias(s['tools'],current['id']),current['answer'])
+            self.publish('tool',current)
+            if current['state']=='ready':
+                self.schedule()
+            return
         if tool.context_text and tool.context_text not in s['text']:
             current.update(state='skipped',reason='Original lookup context is no longer current')
         else:

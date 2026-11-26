@@ -49,7 +49,8 @@ class Tool(Model):
     state: Literal['pending', 'ready', 'failed', 'skipped', 'surfaced'] = 'pending'
     sources: list[Source] = Field(default_factory=list, max_length=5)
     reason: str = ''
-    provenance: Literal['fixture', 'brave'] = 'fixture'
+    provenance: Literal['fixture', 'brave', 'model'] = 'fixture'
+    answer: str = Field(default='', max_length=1000)  # v3: the answer agent's one-sentence result
     context_revision: int = 0
     context_prompt_version: int = 0
     context_text: str = ''
@@ -172,6 +173,7 @@ class Card(Model):
     id: str
     text: str = Field(max_length=2000)
     source: Source | None = None
+    query: str = ''  # v3 reply: the lookup task it answers
 
 
 class SessionRecord(Model):

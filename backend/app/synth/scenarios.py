@@ -37,6 +37,7 @@ class Scenario:
     tools: list[ToolScript] = field(default_factory=list)
     noise: dict = field(default_factory=dict)
     split: Literal['train', 'eval'] = 'train'
+    factors: dict = field(default_factory=dict)  # v3 grid only: {'group': ..., ...}; coverage accounting, never shown
 
 
 # Pilot quotas (about 78 scenarios, about 300 decision points; entity marks reduced, lookups doubled). idle_long_document stays under 15%.
@@ -102,7 +103,10 @@ def validate_scenario(s: Scenario) -> list[str]:
     p: list[str] = []
     if not s.id:
         p.append('empty id')
-    if s.category not in COVERAGE:
+    if s.category == 'v3_grid':
+        from .grid import validate_v3  # grid imports this module
+        p += validate_v3(s)
+    elif s.category not in COVERAGE:
         p.append(f'unknown category {s.category!r}')
     if not s.text or not s.text.strip():
         p.append('empty text')
@@ -145,7 +149,7 @@ def validate_scenario(s: Scenario) -> list[str]:
 def _from_row(row: Any, lineno: int) -> Scenario:
     if not isinstance(row, dict):
         raise ValueError('not a JSON object')
-    known = {'id', 'category', 'text', 'instruction', 'instruction_position', 'tools', 'noise', 'split'}
+    known = {'id', 'category', 'text', 'instruction', 'instruction_position', 'tools', 'noise', 'split', 'factors'}
     extra = set(row) - known
     if extra:
         raise ValueError(f'unknown fields {sorted(extra)}')
@@ -154,7 +158,8 @@ def _from_row(row: Any, lineno: int) -> Scenario:
             raise ValueError(f'missing field {req}')
     tools = []
     for t in row.get('tools') or []:
-        if not isinstance(t, dict) or not set(t) <= {'trigger_query_contains', 'result_text', 'status', 'delay_s'}:
+        if not isinstance(t, dict) or not set(t) <= {'trigger_query_contains', 'result_text', 'status', 'delay_s',
+                                                      'arrive_after'}:
             raise ValueError('bad tools entry')
         tools.append(ToolScript(**t))
     ins = row.get('instruction')
@@ -163,11 +168,16 @@ def _from_row(row: Any, lineno: int) -> Scenario:
     noise = row.get('noise') or {}
     if not isinstance(noise, dict):
         raise ValueError('noise must be an object')
+    factors = row.get('factors') or {}
+    if not isinstance(factors, dict):
+        raise ValueError('factors must be an object')
+    if row['category'] == 'v3_grid' and not factors:
+        raise ValueError('a v3_grid scenario needs factors')
     return Scenario(
         id=str(row.get('id') or f"{row['category']}_{lineno}"), category=row['category'],
         text=row['text'], instruction=ins if ins else None,
         instruction_position=row.get('instruction_position') or ('none' if not ins else 'middle'),
-        tools=tools, noise=noise, split=row.get('split') or 'train')
+        tools=tools, noise=noise, split=row.get('split') or 'train', factors=factors)
 
 
 def parse_scenarios(raw: str) -> tuple[list[Scenario], list[str]]:

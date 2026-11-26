@@ -10,14 +10,21 @@ from __future__ import annotations
 import json
 import re
 
-from ..schema import (ACTIONS, CANONICAL_FIELDS, MAX_SPANS, PREDICT_MARKER, REQUIRED_KEYS, assign_occurrences,
-                      mark_spans)
+from ..schema import (ACTIONS_V3, CANONICAL_FIELDS_V3, MAX_SPANS, PREDICT_MARKER, REQUIRED_KEYS_V3,
+                      assign_occurrences, mark_spans)
 
 MIN_QUERY_WORDS = 3  # a lookup query must stand on its own (a later small-model backend reads it as a question)
+MAX_REPLY_CHARS = 300  # a respond's reply text
+_TOOL_TEXT = re.compile(r'<stream_event [^>\n]*source=tool[^>\n]*tool_id=(?P<id>[^\s>]+)[^>\n]*>\n(?P<text>.*?)\n</stream_event>',
+                        re.DOTALL)
+_NUMBER = re.compile(r'\d[\d,.]*\d|\d')
+_WORD = re.compile(r"[A-Za-z][A-Za-z'\-]*")
+_COMMON = frozenset('''i i'm i've i'd i'll ok okay oh yep yes yeah no nope hey hi quick heads also so and but the a an it
+it's its that this these those there here just yes sure great nice cool also note fyi btw'''.split())
 
 _ITEM = re.compile(
     r'<stream_event index=(?P<index>\d+) t\+\d+ms source=(?P<source>\w+) state=(?P<state>\w+) '
-    r'revised=\w+(?: tool_id=(?P<tool_id>\S+) status=\S+)?>\n.*?\n</stream_event>'
+    r'revised=\w+(?: tool_id=(?P<tool_id>[^\s>]+)(?: status=\S+?)?)?>\n.*?\n</stream_event>'
     r'|<assistant_action after=\d+>(?P<action>.*?)</assistant_action>',
     re.DOTALL)
 _OPEN, _CLOSE = '\n<current_text>\n', f'\n</current_text>\n{PREDICT_MARKER}'
@@ -65,56 +72,86 @@ def check_point(stream_text: str, action: dict) -> list[str]:
     if not isinstance(action, dict):
         return ['action is not an object']
     kind = action.get('action')
-    if kind not in ACTIONS:
+    if kind not in ACTIONS_V3:
         return [f'unknown action {kind!r}']
-    missing = [k for k in REQUIRED_KEYS[kind] if k not in action]
+    missing = [k for k in REQUIRED_KEYS_V3[kind] if k not in action]
     if missing:
         return [f'{kind} is missing keys: {", ".join(missing)}']
     events, prior = _parse(_before_current_text(stream_text))
     text = current_text_of(stream_text)
     problems: list[str] = []
-    allowed = set(CANONICAL_FIELDS[kind]) | ({'span'} if kind == 'mark' else set())  # legacy single span
+    allowed = set(CANONICAL_FIELDS_V3[kind]) | ({'span'} if kind == 'mark' else set())  # legacy single span
     extras = sorted(set(action) - allowed)
     if extras:
         problems.append(f'{kind} has extra keys: {", ".join(extras)} (remove them)')
     if kind == 'mark':
         problems += _check_mark(action, text, prior)
     elif kind == 'delegate':
-        if action.get('tool') != 'lookup':
-            problems.append('delegate tool must be "lookup"')
-        args = action.get('args')
-        if not isinstance(args, dict) or not _nonempty_str(args.get('query')):
-            problems.append('delegate needs a non-empty args.query')
-        elif len(args['query'].split()) < MIN_QUERY_WORDS:
-            problems.append(f'delegate args.query needs at least {MIN_QUERY_WORDS} words: a self-contained query, not a keyword')
-        pending = (sum(1 for a in prior if a.get('action') == 'delegate')
-                   - sum(1 for e in events if e['source'] == 'tool'))
-        if pending > 0:
-            problems.append('a delegate is already pending (no tool result since it)')
-    elif kind in ('integrate', 'skip'):
-        ids = {e['tool_id'] for e in events if e['source'] == 'tool' and e['tool_id']}
-        handled = [a for a in prior if a.get('action') in ('integrate', 'skip')]
-        if kind == 'integrate' and action.get('source') in {a.get('source') for a in handled}:
-            problems.append(f'tool result {action.get("source")!r} was already integrated or skipped')
-        elif ids and len(handled) >= sum(1 for e in events if e['source'] == 'tool'):
-            problems.append('every tool result in the stream is already integrated or skipped')
-        if kind == 'integrate':
-            if not _nonempty_str(action.get('text')):
-                problems.append('integrate needs non-empty text')
-            if action.get('source') not in ids:
-                problems.append(f'integrate source {action.get("source")!r} is not a tool id in the stream')
-        else:
-            if not _nonempty_str(action.get('reason')):
-                problems.append('skip needs a non-empty reason')
-            if not ids:
-                problems.append('skip with no tool result in the stream')
-    elif kind == 'respond':
-        if not _nonempty_str(action.get('text')):
-            problems.append('respond needs non-empty text')
-        users = [e for e in events if e['source'] == 'user']
-        if users and users[-1]['state'] == 'active':
-            problems.append('respond while the latest user event is state=active')
+        task = action.get('task')
+        if not _nonempty_str(task):
+            problems.append('delegate needs a non-empty task')
+        elif len(task.split()) < MIN_QUERY_WORDS:
+            problems.append(f'delegate task needs at least {MIN_QUERY_WORDS} words: a self-contained request, not a keyword')
+    elif kind in ('skip', 'respond'):
+        problems += _check_source(action, events, prior)
+        if kind == 'skip' and not _nonempty_str(action.get('reason')):
+            problems.append('skip needs a non-empty reason')
+        if kind == 'respond':
+            problems += _check_reply(action, stream_text, text)
     return problems
+
+
+def tool_results(stream_text: str) -> dict[str, str]:
+    """tool_id -> result text, for the tool events before the current text."""
+    return {m.group('id'): m.group('text') for m in _TOOL_TEXT.finditer(_before_current_text(stream_text))}
+
+
+def ungrounded_terms(reply: str, result: str, user_text: str) -> list[str]:
+    """Numbers and capitalized names in `reply` found in neither `result` nor `user_text` (case-insensitive;
+    commas in numbers ignored). Sentence-initial words and common words are not names."""
+    source = (result + ' ' + user_text).lower()
+    flat = source.replace(',', '')
+    out = []
+    for m in _NUMBER.finditer(reply):
+        if m.group().replace(',', '') not in flat:
+            out.append(m.group())
+    for sentence in re.split(r'(?<=[.!?:;])\s+|\n', reply):
+        words = list(_WORD.finditer(sentence))
+        for w in words[1:]:
+            word = w.group()
+            if word[0].isupper() and word.lower() not in _COMMON and word.lower() not in source:
+                out.append(word)
+    return out
+
+
+def _check_reply(action: dict, stream_text: str, user_text: str) -> list[str]:
+    reply = action.get('text')
+    if not _nonempty_str(reply):
+        return ['respond needs a non-empty text (the reply to the user)']
+    problems = []
+    if len(reply) > MAX_REPLY_CHARS:
+        problems.append(f'respond text is {len(reply)} characters; keep the reply under {MAX_REPLY_CHARS}')
+    bad = ungrounded_terms(reply, tool_results(stream_text).get(action.get('source'), ''), user_text)
+    if bad:
+        problems.append('respond text has ungrounded terms (not in the result or the user text): ' + ', '.join(bad))
+    return problems
+
+
+def _check_source(action: dict, events: list[dict], prior: list[dict]) -> list[str]:
+    """A skip or respond must name an open delegate: issued earlier (its prior line carries the id), not yet
+    skipped or responded. A respond also needs that delegate's result to have arrived."""
+    src = action.get('source')
+    if not _nonempty_str(src):
+        return [f'{action["action"]} needs a non-empty source (a delegate id such as lookup_0)']
+    issued = {a.get('id') for a in prior if a.get('action') == 'delegate'}
+    if src not in issued:
+        return [f'source {src!r} is not the id of an earlier delegate in the stream']
+    if any(a.get('action') in ('skip', 'respond') and a.get('source') == src for a in prior):
+        return [f'delegate {src!r} was already skipped or responded to']
+    arrived = {e['tool_id'] for e in events if e['source'] == 'tool'}
+    if action['action'] == 'respond' and src not in arrived:
+        return [f'respond to {src!r} before its result has arrived']
+    return []
 
 
 def _prior_ranges(text: str, prior: list[dict]) -> list[tuple[int, int]]:
@@ -168,3 +205,23 @@ def _on_word_boundary(span: str, text: str, start: int) -> bool:
     before_ok = start == 0 or not text[start - 1].isalnum() or not span[0].isalnum()
     after_ok = end == len(text) or not text[end].isalnum() or not span[-1].isalnum()
     return before_ok and after_ok
+
+
+def delegate_state(stream_text: str) -> tuple[list[str], list[str], str | None]:
+    """(open delegates with a ready result, open delegates still pending, the latest user event's state).
+
+    A delegate is open from its prior line (which carries its id) until a skip or respond names it."""
+    events, prior = _parse(_before_current_text(stream_text))
+    issued = [a.get('id') for a in prior if a.get('action') == 'delegate' and a.get('id')]
+    closed = {a.get('source') for a in prior if a.get('action') in ('skip', 'respond')}
+    arrived = {e['tool_id'] for e in events if e['source'] == 'tool'}
+    open_ = [d for d in issued if d not in closed]
+    users = [e for e in events if e['source'] == 'user']
+    return ([d for d in open_ if d in arrived], [d for d in open_ if d not in arrived],
+            users[-1]['state'] if users else None)
+
+
+def is_hold(stream_text: str, action: dict) -> bool:
+    """An idle that holds a ready result: an open delegate's result has arrived and the user is still typing."""
+    ready, _, state = delegate_state(stream_text)
+    return action.get('action') == 'idle' and bool(ready) and state == 'active'

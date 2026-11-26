@@ -45,11 +45,11 @@ from typing import Callable
 
 from ..contract import contract_fingerprint
 from ..schema import build_messages, canonical_action, format_action, mark_spans
-from .batch_labeler import ANSWERS, AskRates, drive
-from .checks import current_text_of
+from .batch_labeler import ANSWERS, AskRates, WindowCtx, drive
+from .checks import current_text_of, is_hold
 from .evalset import condition_of
-from .labeler import TEACHER_RULES_HASH
-from .points import PROMPT_OVERHEAD_TOKENS, SessionRun, estimate_tokens
+from .labeler import TEACHER_RULES_HASH, V2_RULES_HASH
+from .points import PROMPT_CAP_TOKENS, PROMPT_OVERHEAD_TOKENS, SessionRun, estimate_tokens
 from .review import read_points
 from .scenarios import COVERAGE, LONG_DOC_SHARE, assign_splits, import_scenarios, scaled
 from .typing_sim import DEFAULT_PROFILE, TypingProfile, calibrated_profile, paste_keystroke, simulate_keystrokes
@@ -122,12 +122,45 @@ PASTE_AT_S = 0.3  # when a paste_document scenario's block lands
 PASTE_GAP_S = 1.0  # between the paste and typing (or between the typed instruction and the paste)
 
 
+DELETE_AFTER_S = 3.0  # a deleted request sits this long before it is backspaced (a decision can fire first)
+_SENTENCE_END = re.compile(r'[.!?](\s|$)|\n')
+
+
+def _deleted_request_keystrokes(text: str, request: str, profile: TypingProfile,
+                                rng: random.Random) -> list[tuple[float, str]]:
+    """The text's first sentence, then the request typed after it, left for DELETE_AFTER_S, backspaced word
+    by word, then the rest of the text: the final state is `text` and the request appears only in between."""
+    m = _SENTENCE_END.search(text)
+    cut = m.end() if m else len(text)
+    head, rest = text[:cut], text[cut:]
+    sep = '' if not head or head[-1].isspace() else ' '
+    out = simulate_keystrokes(head, profile, rng)
+    t = out[-1][0] if out else 0.0
+    typed = simulate_keystrokes(request.strip() + ' ', profile, rng, start=t)
+    out += [(tt, head + sep + st) for tt, st in typed]
+    t = (out[-1][0] if out else 0.0) + DELETE_AFTER_S
+    words = (request.strip() + ' ').split(' ')
+    for k in range(len(words) - 1, -1, -1):
+        t += rng.uniform(0.15, 0.35)
+        out.append((t, head + sep + ' '.join(words[:k]) + (' ' if k else '')))
+    out.append((t + 0.3, head))
+    if rest:
+        more = simulate_keystrokes(rest, profile, rng, start=t + 0.8)
+        out += [(tt, head + st) for tt, st in more]
+    if out[-1][1] != text:
+        out.append((out[-1][0] + 0.01, text))
+    return out
+
+
 def scenario_keystrokes(s, profile: TypingProfile, rng: random.Random) -> list[tuple[float, str]]:
     """Keystrokes for a scenario: typed with the typing simulator, except `paste_document`, which is
     pasted. With the instruction at the start, the text through the end of the instruction is typed and
     the rest pasted in one keystroke; otherwise the text before the instruction is pasted in one
     keystroke and the rest typed after it. With no instruction (or one not found in the text) the whole
     text is one paste."""
+    deleted = (getattr(s, 'noise', None) or {}).get('deleted_request')
+    if deleted:
+        return _deleted_request_keystrokes(s.text, str(deleted), profile, rng)
     if s.category != 'paste_document':
         return simulate_keystrokes(s.text, profile, rng)
     text, ins = s.text, (s.instruction or '').strip()
@@ -160,7 +193,8 @@ def generate(pilot: bool, seed: int, out_dir: Path, scenarios_path: Path, labele
              work_dir: Path | None = None, token_counter: Counter_ | None = None,
              profile: TypingProfile | None = None,
              scale: float = 1.0, overwrite: bool = False, ask_rates: AskRates | None = None,
-             resume: bool = False, eval_fraction: float = 0.15, max_items: int = 40) -> Path:
+             resume: bool = False, eval_fraction: float = 0.15, max_items: int = 40,
+             ask_mode: str = 'rates') -> Path | None:
     """Simulate, label and write `points.jsonl`, `scenario_tags.json`, `report.json` in `out_dir`.
 
     Only a selected subset of points is asked (`ask_rates`, default `AskRates()`; `AskRates.everything()`
@@ -187,9 +221,19 @@ def generate(pilot: bool, seed: int, out_dir: Path, scenarios_path: Path, labele
         raise ValueError(f'no valid scenarios in {scenarios_path}: {bad[:3]}')
     if len({s.id for s in scenarios}) != len(scenarios):
         raise ValueError('duplicate scenario ids')
-    assigned = bool(eval_fraction) and not any(s.split == 'eval' for s in scenarios)
-    if assigned:
-        scenarios = assign_splits(scenarios, eval_fraction, seed)
+    if ask_mode not in ('rates', 'window'):
+        raise ValueError(f'unknown ask_mode {ask_mode!r}')
+    grid = any(s.category == 'v3_grid' for s in scenarios)
+    if grid:  # adapted scenarios keep their source's split; fresh ones are split by hash
+        fresh = {s.id for s in scenarios if not s.factors.get('adapted_from')}
+        split_fresh = {s.id: s for s in assign_splits([s for s in scenarios if s.id in fresh], eval_fraction, seed)} \
+            if eval_fraction else {}
+        scenarios = [split_fresh.get(s.id, s) for s in scenarios]
+        assigned = bool(eval_fraction)
+    else:
+        assigned = bool(eval_fraction) and not any(s.split == 'eval' for s in scenarios)
+        if assigned:
+            scenarios = assign_splits(scenarios, eval_fraction, seed)
     short = _coverage_dry_check(scenarios, quotas)
     if short:
         print(f'coverage dry check: {len(short)} categories have fewer scenarios than '
@@ -207,11 +251,22 @@ def generate(pilot: bool, seed: int, out_dir: Path, scenarios_path: Path, labele
 
     runs = {s.id: SessionRun(s.id, scenario_keystrokes(s, profile, rng_for(seed, s.id)),
                              rng_for(seed, 'latency:' + s.id), s.tools, token_counter=count) for s in scenarios}
-    result = drive(runs, work_dir, labeler_hook, max_items=max_items, ask_rates=ask_rates, seed=seed, resume=resume)
+    windows = None
+    if ask_mode == 'window':
+        from .grid import NOT_FOR_ME, group_of
+        windows = {s.id: WindowCtx.for_scenario(s.text, s.instruction, s.noise, group_of(s) in NOT_FOR_ME)
+                   for s in scenarios}
+    result = drive(runs, work_dir, labeler_hook, max_items=max_items, ask_rates=ask_rates, seed=seed, resume=resume,
+                   windows=windows)
+    if result.get('pending_round'):  # step mode: stop here; resume once the round's labels exist
+        print(f'round ready: {result["pending_round"]}\n  write labels to: '
+              f'{Path(result["pending_round"]).with_suffix(".labels.jsonl")}', flush=True)
+        return None
     unselected = {(u['session_id'], u['index']) for u in result['unselected']}
     dropped = {(d['session_id'], d['index']) for d in result['dropped_points']}
-    tags = {s.id: {'category': s.category, 'split': s.split, 'noise': s.noise} for s in scenarios}
-    fp = contract_fingerprint()
+    tags = {s.id: {'category': s.category, 'split': s.split, 'noise': s.noise,
+                   **({'factors': s.factors} if s.factors else {})} for s in scenarios}
+    fp = contract_fingerprint('v3')
 
     rows = []
     for sid, run in runs.items():
@@ -227,11 +282,35 @@ def generate(pilot: bool, seed: int, out_dir: Path, scenarios_path: Path, labele
                          counter_name='real' if token_counter is None and count else
                          ('injected' if token_counter else 'chars/4'))
     report['profile'] = {'source': profile_source, **asdict(profile)}
+    report['ask_mode'] = ask_mode
+    if grid:
+        report['yield'] = yield_report(rows, tags)
     splits = Counter(s.split for s in scenarios)
     report['splits'] = {'train': splits.get('train', 0), 'eval': splits.get('eval', 0), 'assigned': assigned,
                         'eval_fraction': eval_fraction}
     (out_dir / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding='utf-8')
     return out_dir / 'points.jsonl'
+
+
+def yield_report(rows: list[dict], tags: dict) -> dict:
+    """Per v3 group: sessions, expected gold actions (from `grid.GROUPS`) and labeled ones; holds count
+    separately as `hold` (they are also idles)."""
+    from .grid import expected_actions
+    out: dict[str, dict] = {}
+    for sid, t in tags.items():
+        group = (t.get('factors') or {}).get('group')
+        if group:
+            g = out.setdefault(group, {'sessions': 0, 'expected': Counter(), 'labeled': Counter()})
+            g['sessions'] += 1
+            g['expected'].update(expected_actions(group))
+    for r in rows:
+        group = (tags.get(r['session_id'], {}).get('factors') or {}).get('group')
+        if group and not r.get('excluded'):
+            out[group]['labeled'][r['action'].get('action', '?')] += 1
+            if is_hold(r['stream_text'], r['action']):
+                out[group]['labeled']['hold'] += 1
+    return {g: {'sessions': v['sessions'], 'expected': dict(v['expected']), 'labeled': dict(v['labeled'])}
+            for g, v in sorted(out.items())}
 
 
 OUTPUT_FILES = ('points.jsonl', 'report.json', 'scenario_tags.json')
@@ -427,7 +506,51 @@ def _action_name(row: dict) -> str:
 def _gold(row: dict) -> dict:
     """The row's gold action in canonical form (`canonical_action`: canonical keys and order; a mark is v2
     `spans`, so a legacy `span` gold becomes a one-item list)."""
-    return canonical_action(row['gold'] if isinstance(row.get('gold'), dict) else row['action'])
+    return canonical_action(row['gold'] if isinstance(row.get('gold'), dict) else row['action'], 'v3')
+
+
+# Old (v2-labelled) categories whose streams can hold no request or lookup, so their idle/mark labels mean
+# the same under v3; `reuse_rows` takes replay rows from these only.
+REUSE_CATEGORIES = frozenset({
+    'mark_entity_date', 'mark_entity_name', 'mark_entity_amount', 'mark_entity_place', 'mark_entity_time',
+    'mark_open_noun', 'mark_literal_words', 'mark_filler', 'mark_hedge', 'mark_sweep_missed',
+    'mark_lookalike_negative', 'mark_multi_target_pause', 'mark_leftover_followup', 'quoted_instruction',
+    'instruction_withdrawn', 'incomplete_entity_negative', 'idle_plain_prose', 'idle_long_document', 'paste_document'})
+_NON_MARK_LINE = re.compile(r'<assistant_action after=\d+>\{"action": "(?!mark")')
+
+
+def reuse_rows(points_path: Path, tags_path: Path, n: int, seed: int = 0) -> list[dict]:
+    """Up to `n` replay rows from an old (v2-labelled) run: train split, a category in REUSE_CATEGORIES, gold idle
+    or mark, no tool event and no non-mark prior action in the stream, reviewed or unreviewed but never excluded
+    or rejected. Every eligible mark first, then idle, each in a seeded hash order."""
+    tags = json.loads(Path(tags_path).read_text())
+    ok = []
+    for r in read_points(points_path):
+        t = tags.get(_sid(r), {})
+        if (t.get('category') not in REUSE_CATEGORIES or t.get('split') == 'eval' or r.get('excluded')
+                or r.get('review') in NOT_TRAINED or r.get('rules_hash') != V2_RULES_HASH):
+            continue
+        if r['action'].get('action') not in ('idle', 'mark') or 'source=tool' in r['stream_text'] \
+                or _NON_MARK_LINE.search(r['stream_text']):
+            continue
+        if estimate_tokens(r['stream_text']) + PROMPT_OVERHEAD_TOKENS + 1 > PROMPT_CAP_TOKENS:
+            continue  # fitted under the smaller v2 prompt; too long once wrapped in v3
+        ok.append(r)
+    marks = sorted((r for r in ok if r['action']['action'] == 'mark'), key=lambda r: _hash_key(seed, _pid_of(r)))
+    idles = sorted((r for r in ok if r['action']['action'] == 'idle'), key=lambda r: _hash_key(seed, _pid_of(r)))
+    return (marks + idles)[:n]
+
+
+def _pid_of(r: dict) -> str:
+    return r.get('point_id') or f"{r['session_id']}:{r['index']}"
+
+
+def keep_new_idle(row: dict, tag: dict) -> bool:
+    """A new (v3) idle trains only when it teaches a contrast: a follow-up, a hold, or any idle of a
+    not-for-me session."""
+    from .grid import NOT_FOR_ME
+    return (row.get('trigger') == 'followup' or is_hold(row['stream_text'], row['action'])
+            or (tag.get('factors') or {}).get('group') in NOT_FOR_ME)
 
 
 NOT_TRAINED = ('fix_rejected', 'conflict')  # review verdicts whose points never train (review.py)
@@ -447,7 +570,7 @@ def _load_rows(path: Path, fp: str) -> tuple[list[dict], list[dict], int, int, i
     return keep, rows, excluded, rejected, conflict
 
 
-def _chat(row: dict, kind: str, tag: str, version: str = 'v2', **extra) -> dict:
+def _chat(row: dict, kind: str, tag: str, version: str = 'v3', **extra) -> dict:
     return {'id': row['point_id'], 'kind': kind, 'tag': tag,
             'messages': build_messages(row['stream_text'], version) + [{'role': 'assistant', 'content': format_action(_gold(row))}],
             'rules_hash': row.get('rules_hash'), **extra}
@@ -498,11 +621,16 @@ def _trim_long(rows: list[dict], cap: float, seed: int, count: Counter_) -> list
 def build_sft(points_reviewed: Path, eval_reviewed: Path | None, out_train: Path, out_eval: Path,
               ratio: float = 2.0, long_doc_cap: float = 0.15, seed: int = 0,
               general_loader: Callable[[int, int], list[dict]] | None = None, *, tags_path: Path,
-              token_counter: Counter_ | None = None, prompt_version: str = 'v2',
-              out_eval_rows: Path | None = None, allow_mixed_rules: bool = False) -> dict:
-    if prompt_version != 'v2':  # streams are rendered v2 and targets are v2: a v1 prompt would mismatch both
-        raise ValueError(f'build_sft writes v2 prompts only (streams and targets are v2), got {prompt_version!r}')
-    fp = contract_fingerprint()
+              token_counter: Counter_ | None = None,
+              out_eval_rows: Path | None = None, allow_mixed_rules: bool = False,
+              reuse_points: Path | None = None, reuse_tags: Path | None = None, reuse_n: int = 600,
+              general_n: int | None = None) -> dict:
+    """Chat-format train/eval files under the v3 prompt. `reuse_points`/`reuse_tags` add up to `reuse_n` replay
+    rows from an old run (`reuse_rows`); `general_n` fixes the general row count (else `len(train)/ratio`).
+    New v3 grid idles train only when `keep_new_idle`; other rows keep the old idle trim."""
+    if (reuse_points is None) != (reuse_tags is None):
+        raise ValueError('pass reuse_points and reuse_tags together')
+    fp = contract_fingerprint('v3')
     count = token_counter or estimate_tokens
     rows, all_rows, dropped_excluded, dropped_rejected, dropped_conflict = _load_rows(points_reviewed, fp)
     real_eval, real_eval_all, *_ = _load_rows(eval_reviewed, fp) if eval_reviewed else ([], [], 0, 0, 0)
@@ -518,26 +646,41 @@ def build_sft(points_reviewed: Path, eval_reviewed: Path | None, out_train: Path
 
     train_pool, removed = dedupe_against_eval(train_pool, real_eval_all + synth_eval)
     removed_points = len(rows) - len(synth_eval) - len(train_pool)
+    is_grid = lambda r: bool((tags.get(_sid(r), {}).get('factors') or {}).get('group'))  # noqa: E731
+    grid_rows = [r for r in train_pool if is_grid(r)
+                 and (_action_name(r) != 'idle' or keep_new_idle(r, tags.get(_sid(r), {})))]
+    train_pool = [r for r in train_pool if not is_grid(r)]
     for _ in range(5):  # trims only remove, so this settles in a pass or two
         before = len(train_pool)
         train_pool = _trim_long(_trim_idle(train_pool, seed), long_doc_cap, seed, count)
         if len(train_pool) == before:
             break
+    train_pool = grid_rows + train_pool
+    reused = reuse_rows(reuse_points, reuse_tags, reuse_n, seed) if reuse_points else []
+    if reused:  # old train sessions must not near-duplicate an eval session either
+        for r in reused:
+            r.setdefault('point_id', _pid_of(r))
+        reused, _ = dedupe_against_eval(reused, real_eval_all + synth_eval)
+    if reuse_points:
+        reuse_tag_map = json.loads(Path(reuse_tags).read_text())
+        for r in reused:
+            r.setdefault('point_id', _pid_of(r))
 
     general = []
-    n_general = round(len(train_pool) / ratio)
+    n_general = general_n if general_n is not None else round((len(train_pool) + len(reused)) / ratio)
     if n_general:
         general = list((general_loader or default_general_loader)(n_general, seed))[:n_general]
     shortfall = n_general - len(general)
     if shortfall:
         print(f'WARNING: general data short by {shortfall} rows ({len(general)} of {n_general})', file=sys.stderr)
-    out = [_chat(r, 'interaction', tag_of(r), prompt_version) for r in train_pool]
+    out = [_chat(r, 'interaction', tag_of(r)) for r in train_pool]
+    out += [_chat(r, 'interaction', 'reuse:' + reuse_tag_map.get(_sid(r), {}).get('category', '')) for r in reused]
     out += [{'id': f'general_{i}', 'kind': 'general', 'tag': '', 'messages': g['messages']}
             for i, g in enumerate(general)]
     random.Random(seed).shuffle(out)
 
-    ev_out = [_chat(r, 'interaction_eval', '', prompt_version, gold=_gold(r), session_kind='real') for r in real_eval]
-    ev_out += [_chat(r, 'interaction_eval', tag_of(r), prompt_version, gold=_gold(r), session_kind='synthetic') for r in synth_eval]
+    ev_out = [_chat(r, 'interaction_eval', '', gold=_gold(r), session_kind='real') for r in real_eval]
+    ev_out += [_chat(r, 'interaction_eval', tag_of(r), gold=_gold(r), session_kind='synthetic') for r in synth_eval]
     outputs = [(out_train, out), (out_eval, ev_out)]
     if out_eval_rows is not None:
         outputs.append((out_eval_rows, [_eval_row(r) for r in synth_eval]))
@@ -570,10 +713,19 @@ def build_sft(points_reviewed: Path, eval_reviewed: Path | None, out_train: Path
         'n_eval_real': len(real_eval), 'n_eval_synthetic': len(synth_eval),
         'rules_hash': next(iter(rules_hashes)) if len(rules_hashes) == 1 and 'none' not in rules_hashes else None,
         'rules_hashes': rules_hashes,
+        'n_reused': len(reused), 'reused_per_action': dict(Counter(_action_name(r) for r in reused)),
+        'n_grid': len(grid_rows), 'grid_per_action': dict(Counter(_action_name(r) for r in grid_rows)),
+        'grid_holds': sum(is_hold(r['stream_text'], r['action']) for r in grid_rows),
     }
 
 
 # ---------- CLI ----------
+
+def step_hook(round_file: Path) -> Path | None:
+    """Step mode: the round's labels if they exist, else None (generate returns None; rerun with --resume)."""
+    labels = round_file.with_suffix('.labels.jsonl')
+    return labels if labels.exists() else None
+
 
 def _file_hook(poll_s: float = 2.0) -> Callable[[Path], Path]:
     """Wait for a labeler (a Claude subagent) to write `<round file>.labels.jsonl`. No API, no spend."""
@@ -607,6 +759,10 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument('--max-items', type=int, default=40,
                    help='most points per labeling round (one per session at a time); raise it for big runs')
     g.add_argument('--ask-rates', help='JSON object of AskRates fields, e.g. \'{"chunk": 0.1, "cap": 30}\'')
+    g.add_argument('--step', action='store_true',
+                   help='write one labeling round and exit; rerun with --resume after its labels exist')
+    g.add_argument('--ask-mode', choices=('rates', 'window'), default='rates',
+                   help='window: ask only request, result and pause moments (at most 5 per session, v3 grid runs)')
     s = sub.add_parser('sft', help='build the chat-format train and eval jsonl')
     s.add_argument('--points', type=Path, required=True, help='reviewed points jsonl (review.ingest_review output)')
     s.add_argument('--eval', type=Path, help='reviewed real-trace eval jsonl')
@@ -617,6 +773,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument('--ratio', type=float, default=2.0)
     s.add_argument('--long-doc-cap', type=float, default=0.15)
     s.add_argument('--seed', type=int, default=0)
+    s.add_argument('--reuse-points', type=Path, help='an old run\'s points: add idle/mark replay rows')
+    s.add_argument('--reuse-tags', type=Path, help='that run\'s scenario_tags.json')
+    s.add_argument('--reuse-n', type=int, default=600)
+    s.add_argument('--general-n', type=int, help='general rows (default: interaction rows / --ratio)')
     s.add_argument('--allow-mixed-rules', action='store_true',
                    help='build from rows labelled under different (or unknown) teacher rules')
     a = ap.parse_args(argv)
@@ -627,9 +787,12 @@ def main(argv: list[str] | None = None) -> int:
                 rates = AskRates(**json.loads(a.ask_rates))
             except (json.JSONDecodeError, TypeError) as exc:
                 ap.error(f'--ask-rates: {exc}; valid keys: {", ".join(AskRates.__dataclass_fields__)}')
-        p = generate(a.pilot, a.seed, a.out_dir, a.scenarios, _file_hook(), a.work_dir, scale=a.scale,
+        p = generate(a.pilot, a.seed, a.out_dir, a.scenarios, step_hook if a.step else _file_hook(), a.work_dir, scale=a.scale,
                      overwrite=a.overwrite, ask_rates=rates, resume=a.resume, eval_fraction=a.eval_fraction,
-                     profile=DEFAULT_PROFILE if a.profile == 'default' else None, max_items=a.max_items)
+                     profile=DEFAULT_PROFILE if a.profile == 'default' else None, max_items=a.max_items,
+                     ask_mode=a.ask_mode)
+        if p is None:
+            return 0
         report = json.loads((p.parent / 'report.json').read_text())
         fails = assert_coverage(report, json.loads((p.parent / 'scenario_tags.json').read_text()))
         print(f'wrote {p}: {report["n_points"]} points; coverage failures: {len(fails)}')
@@ -638,7 +801,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     counter = real_stream_counter()
     res = build_sft(a.points, a.eval, a.out_train, a.out_eval, a.ratio, a.long_doc_cap, a.seed,
-                    tags_path=a.tags, token_counter=counter, out_eval_rows=a.out_eval_rows, allow_mixed_rules=a.allow_mixed_rules)
+                    tags_path=a.tags, token_counter=counter, out_eval_rows=a.out_eval_rows, allow_mixed_rules=a.allow_mixed_rules,
+                    reuse_points=a.reuse_points, reuse_tags=a.reuse_tags, reuse_n=a.reuse_n, general_n=a.general_n)
     print(json.dumps(res, indent=1))
     return 0
 

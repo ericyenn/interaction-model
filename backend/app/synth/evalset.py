@@ -142,7 +142,7 @@ def build_eval(trace_paths: list[Path], work_dir: Path, labeler_hook, out_path: 
             raise RuntimeError(f'labeling unfinished for sessions: {res["unfinished"]}')
         dropped = {(d['session_id'], d['index']) for d in res['dropped_points']}
         dropped |= {(u['session_id'], u['index']) for u in res['unselected']}  # idle fillers, not gold
-    fp = contract_fingerprint()
+    fp = contract_fingerprint('v3')  # rows are labelled under the v3 contract
     rows = [{'point_id': f'{p.session_id}:{p.index}', 'session_id': p.session_id, 'stream_text': p.stream_text,
              'gold': canonical_action(p.action), 'condition': condition_for(p), 'contract_fingerprint': fp,
              'rules_hash': TEACHER_RULES_HASH}

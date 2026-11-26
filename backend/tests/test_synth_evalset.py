@@ -24,7 +24,7 @@ def test_rows_shape_and_first_event(tmp_path, trace_small):
     for r in rows:
         assert set(r) == {'point_id', 'session_id', 'stream_text', 'gold', 'condition', 'contract_fingerprint',
                           'rules_hash'}
-        assert r['contract_fingerprint'] == contract_fingerprint()
+        assert r['contract_fingerprint'] == contract_fingerprint('v3')
         assert r['rules_hash'] == TEACHER_RULES_HASH
         assert r['session_id'] == 'fixture-small'
         assert r['point_id'] == f"fixture-small:{r['point_id'].split(':')[1]}"
@@ -154,7 +154,7 @@ def test_traces_recorded_on_the_v2_0_contract_are_accepted(tmp_path, trace_small
     old.write_text(json.dumps(data))
     out = tmp_path / 'eval.jsonl'
     assert build_eval([old], tmp_path / 'w', None, out, labeler=idle_labeler) > 0
-    assert all(r['contract_fingerprint'] == contract_fingerprint() for r in rows_of(out))  # rows: current only
+    assert all(r['contract_fingerprint'] == contract_fingerprint('v3') for r in rows_of(out))  # rows: current only
 
 
 def test_followup_and_restart_points_get_their_own_moment():

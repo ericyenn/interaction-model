@@ -50,7 +50,7 @@ def make_points(n_idle=20):
         point('s1', 0, E0, mark('um')),                                  # gold non-idle
         point('s1', 1, E0, IDLE),                                        # idle, passes
         point('s2', 0, E0, mark('banana')),                              # check fails (span absent)
-        point('s2', 1, E0, {'action': 'delegate', 'tool': 'lookup', 'args': {'query': 'capital of austria'}}),
+        point('s2', 1, E0, {'action': 'delegate', 'task': 'capital of austria'}),
     ]
     pts += [point('s3', i, E0, IDLE) for i in range(n_idle)]
     return pts
@@ -106,14 +106,14 @@ def test_columns_bom_and_human_readable_cells(tmp_path):
     assert (tmp_path / 'r.csv').read_bytes().startswith(b'\xef\xbb\xbf')
     (row,) = read_csv(tmp_path / 'r.csv')
     assert list(row) == COLUMNS == ['point_id', 'session_id', 'trigger', 'current_text', 'recent_events',
-                                    'prior_actions', 'gold_action', 'check_problems', 'verdict', 'fixed_action']
+                                    'prior_actions', 'gold_action', 'check_problems', 'flag', 'verdict', 'fixed_action']
     assert row['current_text'] == 'love apples and\nnew line “q”'
     assert '[+1800ms] PAUSED' in row['recent_events']
-    assert 'tool lookup_0 ready: "answer: red"' in row['recent_events']
+    assert 'tool lookup_0: "answer: red"' in row['recent_events']
     assert '[+650ms]' not in row['recent_events']  # only the last 3 events
     assert row['prior_actions'] == 'after 0: mark "apples"'
     assert json.loads(row['gold_action']) == mark('um')
-    assert row['verdict'] == '' and row['fixed_action'] == ''
+    assert row['verdict'] == '' and row['fixed_action'] == '' and row['flag'] == ''
     assert '<stream_event' not in ''.join(row.values())
 
 

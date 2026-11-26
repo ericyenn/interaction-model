@@ -29,16 +29,16 @@ from collections import defaultdict
 from pathlib import Path
 
 from ..schema import canonical_action, mark_spans, parse_action
-from .checks import _before_current_text, check_point, current_text_of
+from .checks import _before_current_text, check_point, current_text_of, tool_results, ungrounded_terms
 
 COLUMNS = ['point_id', 'session_id', 'trigger', 'current_text', 'recent_events', 'prior_actions',
-           'gold_action', 'check_problems', 'verdict', 'fixed_action']
+           'gold_action', 'check_problems', 'flag', 'verdict', 'fixed_action']
 RECENT_EVENTS = 3
 SNIP = 70  # characters of an event or action text shown in a cell
 
 _ITEM = re.compile(
     r'<stream_event index=(?P<index>\d+) t\+(?P<t>\d+)ms source=(?P<source>\w+) state=(?P<state>\w+) '
-    r'revised=(?P<revised>\w+)(?: tool_id=(?P<tool_id>\S+) status=(?P<status>\S+))?>\n(?P<text>.*?)\n</stream_event>'
+    r'revised=(?P<revised>\w+)(?: tool_id=(?P<tool_id>[^\s>]+)(?: status=(?P<status>[^\s>]+))?)?>\n(?P<text>.*?)\n</stream_event>'
     r'|<assistant_action after=(?P<after>\d+)>(?P<action>.*?)</assistant_action>',
     re.DOTALL)
 
@@ -91,8 +91,7 @@ def _parse(stream_text: str) -> tuple[list[dict], list[tuple[str, dict]]]:
 
 def _render_event(e: dict) -> str:
     if e['source'] == 'tool':
-        status = (e['status'] or '').removeprefix('lookup_')
-        return f'tool {e["tool_id"]} {status}: "{_snip(e["text"])}"'
+        return f'tool {e["tool_id"]}: "{_snip(e["text"])}"'
     t = f'[+{e["t"]}ms]'
     if e['state'] == 'paused':
         return f'{t} PAUSED'
@@ -102,8 +101,21 @@ def _render_event(e: dict) -> str:
 
 def _render_action(after: str, a: dict) -> str:
     name = a.get('action', '?')
-    detail = ', '.join(mark_spans(a)) or (a.get('args') or {}).get('query') or a.get('text') or a.get('reason') or ''
-    return f'after {after}: {name}' + (f' "{_snip(str(detail), 40)}"' if detail else '')
+    detail = ', '.join(mark_spans(a)) or a.get('task') or a.get('reason') or ''
+    ids = ' '.join(x for x in (a.get('id'), a.get('source')) if x)
+    return f'after {after}: {name}' + (f' {ids}' if ids else '') + (f' "{_snip(str(detail), 40)}"' if detail else '')
+
+
+def review_flag(stream_text: str, action: dict) -> str:
+    """`respond_while_active` for a respond given while the latest user event is active (the interrupt
+    exception: only right when the user's text contradicts the result), else ''."""
+    if action.get('action') != 'respond':
+        return ''
+    if action.get('text') and ungrounded_terms(action['text'], tool_results(stream_text).get(action.get('source'), ''),
+                                               current_text_of(stream_text)):
+        return 'ungrounded_reply'
+    users = [e for e in _parse(stream_text)[0] if e['source'] == 'user']
+    return 'respond_while_active' if users and users[-1]['state'] == 'active' else ''
 
 
 def _row(p: dict, problems: list[str]) -> dict:
@@ -114,7 +126,8 @@ def _row(p: dict, problems: list[str]) -> dict:
         'recent_events': _safe('\n'.join(_render_event(e) for e in events[-RECENT_EVENTS:])),
         'prior_actions': _safe('\n'.join(_render_action(a, o) for a, o in actions)),
         'gold_action': _safe(json.dumps(p['action'], ensure_ascii=False)),
-        'check_problems': _safe('; '.join(problems)), 'verdict': '', 'fixed_action': '',
+        'check_problems': _safe('; '.join(problems)), 'flag': review_flag(p['stream_text'], p['action']),
+        'verdict': '', 'fixed_action': '',
     }
 
 
@@ -208,7 +221,7 @@ def ingest_review(points_path: Path, reviewed_csv: Path, out_path: Path) -> dict
             counts['dropped'] += 1
         elif verdict == 'fix':
             raw = row.get('fixed_action') or ''
-            fixed = parse_action(raw)
+            fixed = parse_action(raw, 'v3')
             problems = check_point(p['stream_text'], fixed) if fixed else ['fixed_action is not a valid action JSON']
             if problems:
                 reason = '; '.join(problems)
@@ -217,7 +230,7 @@ def ingest_review(points_path: Path, reviewed_csv: Path, out_path: Path) -> dict
                 out.append({**p, 'review': 'fix_rejected', 'review_note': reason, 'rejected_fix': raw})
             else:
                 counts['fixed'] += 1
-                out.append({**p, 'action': canonical_action(fixed), 'review': 'fixed'})
+                out.append({**p, 'action': canonical_action(fixed, 'v3'), 'review': 'fixed'})
         else:  # empty or unrecognised verdict
             counts['unreviewed'] += 1
             out.append({**p, 'review': 'unreviewed'})

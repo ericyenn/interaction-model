@@ -3,7 +3,7 @@
 Keystrokes are sampled with the browser's clock (`contract.sample_snapshots`) and fed to the
 app's own `StreamBuilder`, so a point's `stream_text` is what the live app would have rendered.
 
-Timing model (see docs/superpowers/notes/input-contract-v2.md, "Decisions"):
+Timing model (see docs/input-contract-v2.md, "Decisions"):
 - A decision starts when the slot is free and the stream has moved since the last decision. Its
   prompt is rendered at that moment. Snapshots arriving while it runs only update the stream.
 - It finishes `latency` seconds later. Only then is its action recorded (`record_action`), so a
@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
 from ..contract import FOLLOWUP_CAP, PIN_FIRST_EVENTS, PROMPT_CAP_TOKENS, Snapshot, sample_snapshots
-from ..schema import PROMPT_VERSIONS, canonical_action, mark_spans
+from ..schema import PROMPT_VERSIONS, canonical_action, mark_spans, system_prompt
 from ..stream import StreamBuilder
 from ..trained_policy import RENDER_MAX_CHARS, shrunk_max_chars
 
@@ -43,10 +43,16 @@ Labeler = Callable[[str], dict]
 Trigger = Literal['chunk', 'revision', 'pause', 'tool', 'restart', 'followup']
 
 CHARS_PER_TOKEN = 4  # the default token counter: len(text) / 4, rounded up
-# Tokens the chat prompt adds around the stream: the system prompt (about 1,450 characters,
-# roughly 360 tokens), the chat template and the assistant prefill, rounded up. A caller that
-# passes a real tokenizer count still gets this subtracted from the cap, so it is a safe margin.
-PROMPT_OVERHEAD_TOKENS = 450
+# Tokens the chat prompt adds around the stream (system prompt, chat template, assistant prefill). A caller
+# that passes a real tokenizer count still gets this subtracted from the cap, so it is a safe margin.
+PROMPT_OVERHEAD_TOKENS_V2 = 450  # the v2 prompt (about 1,450 characters)
+
+
+def prompt_overhead_tokens(version: str = 'v3') -> int:
+    """Tokens the chat prompt adds around the stream: the version's system prompt (chars/4, rounded up) plus a
+    100-token margin for the chat template and prefill; never below the old v2 figure."""
+    return max(PROMPT_OVERHEAD_TOKENS_V2, estimate_tokens(system_prompt(version)) + 100)
+
 LATENCY_SIGMA = 0.5  # sigma of the lognormal latency draw; mu is set so the mean is latency_mean_s
 _PRIORITY = ('restart', 'tool', 'pause', 'revision', 'chunk')
 
@@ -55,12 +61,16 @@ def estimate_tokens(text: str) -> int:
     return math.ceil(len(text) / CHARS_PER_TOKEN)
 
 
+PROMPT_OVERHEAD_TOKENS = prompt_overhead_tokens('v3')
+
+
 @dataclass
 class ToolScript:
     trigger_query_contains: str
     result_text: str
     status: str = 'lookup_ready'
     delay_s: float = 2.5
+    arrive_after: str = ''  # v3: the result is held until the box contains this text (e.g. the user's own answer)
 
 
 @dataclass
@@ -109,7 +119,7 @@ class SessionRun:
                  tools: list[ToolScript] | tuple[ToolScript, ...] = (),
                  latency_s: tuple[float, float] = (1.2, 6.0), latency_mean_s: float = 2.8,
                  token_counter: Callable[[str], int] | None = None,
-                 snapshots: list[Snapshot] | None = None, version: str = 'v2') -> None:
+                 snapshots: list[Snapshot] | None = None, version: str = 'v3') -> None:
         if version not in PROMPT_VERSIONS:
             raise ValueError(f'unknown prompt version {version!r}; expected one of {PROMPT_VERSIONS}')
         self.session_id = session_id
@@ -136,6 +146,8 @@ class SessionRun:
         self._finish: tuple[dict, float] | None = None  # (action, finish time) once answered
         self._pending: tuple[PendingPoint, float, int] | None = None  # (point, latency, skipped_ahead)
         self._tool_n = 0
+        self._open: set[str] = set()  # v3: delegates not yet skipped or responded
+        self._used_scripts: set[int] = set()  # v3: indices of scripts already scheduled
         self._followups_left = FOLLOWUP_CAP  # follow-ups still allowed in a row
         self._followup_due = False  # a mark was just recorded and the stream has not moved since
 
@@ -200,6 +212,10 @@ class SessionRun:
                 self._on_finish(payload[1], t)
             else:
                 _, tool_id, script = payload
+                if script.arrive_after and self._next_snap < len(self._snaps) \
+                        and ' '.join(script.arrive_after.lower().split()) not in ' '.join(self._sb.text.lower().split()):
+                    self._push(_ms(t + 0.25), 1, payload)  # not yet: wait for the text (delivered anyway at the end)
+                    continue
                 self._sb.add_tool_result(tool_id, script.result_text, script.status, at=t)
                 self._moved('tool')  # a tool result also resets the follow-up chain
         while self._next_snap < len(self._snaps) and _ms(self._snaps[self._next_snap].at) <= t:
@@ -209,15 +225,18 @@ class SessionRun:
 
     def _on_finish(self, action: dict, t: float) -> None:
         self._busy_until = None
-        try:
-            action = canonical_action(action)  # recorded as the app records it: canonical keys, v2 mark form
+        try:  # recorded as the app records it: canonical keys, v2 mark form
+            action = canonical_action(action, 'v3' if self.version == 'v3' else 'v2')
         except ValueError:
             return  # not an action: nothing is recorded, as for a failed live decision
         if mark_spans(action):
             self._sb.record_action(action)
-            if self.version == 'v2' and self._followups_left > 0:
+            if self.version in ('v2', 'v3') and self._followups_left > 0:
                 self._followups_left -= 1
                 self._followup_due = True
+            return
+        if self.version == 'v3':
+            self._finish_v3(action, t)
             return
         self._sb.record_action(action)
         if action.get('action') != 'delegate':
@@ -227,6 +246,36 @@ class SessionRun:
         script = next((s for s in self._tools if s.trigger_query_contains.lower() in query), None)
         if script is not None:
             self._push(_ms(t + script.delay_s), 1, ('tool', f'lookup_{n}', script))
+
+    def _finish_v3(self, action: dict, t: float) -> None:
+        """v3: a delegate gets the next id (shown on its prior line) and its script is matched on `task`;
+        a skip of a still-pending delegate cancels that delegate's scheduled result."""
+        kind = action.get('action')
+        if kind == 'delegate':
+            tid = f'lookup_{self._tool_n}'
+            self._tool_n += 1
+            self._sb.record_action({**action, 'id': tid})
+            self._open.add(tid)
+            task = str(action.get('task', '')).lower()
+            free = [i for i in range(len(self._tools)) if i not in self._used_scripts]
+            hit = [i for i in free if self._tools[i].trigger_query_contains.lower() in task]
+            pick = hit[0] if hit else (free[0] if len(free) == 1 else None)  # a paraphrased task still gets the only one left
+            if pick is not None:
+                self._used_scripts.add(pick)
+                self._push(_ms(t + self._tools[pick].delay_s), 1, ('tool', tid, self._tools[pick]))
+            return
+        if kind == 'skip':
+            src = action.get('source')
+            kept = [x for x in self._timed if not (x[3][0] == 'tool' and x[3][1] == src)]
+            if len(kept) != len(self._timed):
+                self._timed = kept
+                heapq.heapify(self._timed)
+        self._sb.record_action(action)
+        if kind in ('skip', 'respond'):
+            self._open.discard(action.get('source'))
+            if self._open and self._followups_left > 0:  # another delegate is still open: decide again
+                self._followups_left -= 1
+                self._followup_due = True
 
     def _on_snapshot(self, snap: Snapshot, at: float) -> None:
         before = self._sb.restarts
@@ -254,7 +303,8 @@ class SessionRun:
 
     def _fit(self) -> str | None:
         """The rendered stream within the token cap, or None when the current text alone cannot fit."""
-        budget = PROMPT_CAP_TOKENS - PROMPT_OVERHEAD_TOKENS
+        budget = PROMPT_CAP_TOKENS - (prompt_overhead_tokens(self.version) if self.version == 'v3'
+                                      else PROMPT_OVERHEAD_TOKENS_V2)
         max_chars = RENDER_MAX_CHARS
         while True:
             try:

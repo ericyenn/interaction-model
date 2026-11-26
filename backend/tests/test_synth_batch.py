@@ -48,7 +48,7 @@ def test_export_rows_are_blind_and_rules_file_written(tmp_path):
     blob = out.read_text()
     assert 'cat-secret' not in blob
     assert len({r['point_id'] for r in rows}) == 3
-    assert (tmp_path / 'rules.md').read_text() == system_prompt('v2') + '\n' + TEACHER_RULES
+    assert (tmp_path / 'rules.md').read_text() == system_prompt('v3') + '\n' + TEACHER_RULES
 
 
 def test_export_respects_max_items_and_reexports_pending_without_advancing(tmp_path):
@@ -108,7 +108,7 @@ def test_delegate_produces_later_tool_point(tmp_path):
     def decide(row, i):
         if not first['done']:
             first['done'] = True
-            return {'action': 'delegate', 'tool': 'lookup', 'args': {'query': 'capital of Egypt'}}
+            return {'action': 'delegate', 'task': 'capital of Egypt'}
         return {'action': 'idle'}
 
     streams = []
@@ -156,14 +156,14 @@ def test_import_round_stores_the_canonical_label_and_rejects_extra_keys(tmp_path
     state = RoundState()
     export_round(runs, tmp_path / 'r.jsonl', state=state)
     pids = {sid: state.pending[sid].point_id for sid in runs}
-    scrambled = {'args': {'query': 'capital of austria'}, 'tool': 'lookup', 'action': 'delegate'}
+    scrambled = {'task': 'capital of austria', 'action': 'delegate'}
     extra = {'action': 'idle', 'why': 'nothing to do'}
     labels = write_labels(tmp_path / 'l.jsonl', [{'point_id': pids['cat-secret-0'], 'action': scrambled},
                                                  {'point_id': pids['cat-secret-1'], 'action': extra}])
     res = import_round(runs, labels, state=state)
     assert res['accepted'] == 1 and res['failed_checks'] == 1
     stored = runs['cat-secret-0'].points[-1].action
-    assert list(stored) == ['action', 'tool', 'args'] and stored == {**scrambled}
+    assert list(stored) == ['action', 'task'] and stored == {**scrambled}
     assert 'why' in state.pending['cat-secret-1'].problem  # the labeler is told which key to drop
 
 
@@ -212,7 +212,7 @@ def test_resume_replays_logged_answers_without_asking_again(tmp_path):
     rounds = []
     res = drive(again, tmp_path / 'b', lambda f: rounds.append(f.name) or
                 hook_with(lambda r, i: {'action': 'idle'}, tmp_path / 'x')(f), resume=True)
-    assert rounds[0] == 'round_004.jsonl' and res['replayed'] == 4  # round 3 was written, never answered
+    assert rounds[0] == 'round_003.jsonl' and res['replayed'] == 4  # round 3 was written, never answered: re-exported
     for sid in full:
         assert [(p.index, p.stream_text, p.action) for p in again[sid].points] == \
             [(p.index, p.stream_text, p.action) for p in full[sid].points]

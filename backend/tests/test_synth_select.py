@@ -248,7 +248,7 @@ def test_delegate_at_asked_point_yields_asked_tool_point(tmp_path):
         rows = read(round_file)
         streams.extend(r['stream_text'] for r in rows)
         n['i'] += 1
-        act = ({'action': 'delegate', 'tool': 'lookup', 'args': {'query': 'capital of Egypt'}}
+        act = ({'action': 'delegate', 'task': 'capital of Egypt'}
                if n['i'] == 1 else IDLE)
         return write_labels(tmp_path / f'l{n["i"]}.jsonl', [{'point_id': r['point_id'], 'action': act} for r in rows])
 

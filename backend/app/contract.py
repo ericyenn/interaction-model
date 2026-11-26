@@ -6,7 +6,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 
-from .schema import SYSTEM_PROMPT_V2
+from .schema import SYSTEM_PROMPT_V2, SYSTEM_PROMPT_V3
 
 CONTRACT_VERSION = 'v2.1'
 SAMPLE_FIRST_MS = 350
@@ -35,7 +35,10 @@ def whole_words(text: str) -> str:
     return text[:i].rstrip()
 
 
-def contract_fingerprint() -> str:
+def contract_fingerprint(version: str = 'v2') -> str:
+    """The app contract's fingerprint (v2, the default) or the v3 training contract's."""
+    if version not in ('v2', 'v3'):
+        raise ValueError(f'no contract fingerprint for prompt version {version!r}')
     payload = {
         'contract_version': CONTRACT_VERSION,
         'sample_first_ms': SAMPLE_FIRST_MS,
@@ -47,6 +50,8 @@ def contract_fingerprint() -> str:
         'followup_cap': FOLLOWUP_CAP,
         'system_prompt': SYSTEM_PROMPT_V2,
     }
+    if version == 'v3':
+        payload = {**payload, 'system_prompt': SYSTEM_PROMPT_V3, 'prompt_version': 'v3'}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode('utf-8')).hexdigest()
 
 

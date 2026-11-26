@@ -438,7 +438,7 @@ async def test_policy_version_selects_the_system_prompt():
 
 def test_unknown_policy_version_raises():
     with pytest.raises(ValueError):
-        TrainedPolicy(FakeTransport(MARK_UM), prompt_version='v3')
+        TrainedPolicy(FakeTransport(MARK_UM), prompt_version='v9')
 
 
 async def test_mark_completion_budget_covers_eight_spans():

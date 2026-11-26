@@ -393,3 +393,46 @@ def test_estimate_with_one_prompt_pass_and_a_longer_completion():
     assert two['tokens'] == 2 * prompt + run_eval.COMPLETION_TOKENS
     assert one['tokens'] == prompt + 256
     assert one['usd'] == pytest.approx((prompt * 0.45 + 256 * 1.335) / 1e6)
+
+
+# --- v3 ---------------------------------------------------------------------------------------
+
+def test_v3_predict_ignores_integrate_and_parses_v3_shapes():
+    import asyncio
+    import math
+
+    class T(FakeTransport):
+        def __init__(self, scores, completion):
+            super().__init__()
+            self.s, self.c = scores, completion
+
+        async def score_names(self, prefix):
+            return self.s
+
+        async def complete(self, prefix, name):
+            self.calls.append(('complete', name))
+            return self.c
+    # ACTIONS order: idle, mark, delegate, integrate, skip, respond. integrate is highest, respond next.
+    s = [math.log(.01), math.log(.01), math.log(.01), math.log(.6), math.log(.02), math.log(.3)]
+    t = T(s, '{"action": "respond", "source": "lookup_0", "text": "yep"}')
+    assert asyncio.run(run_eval.predict(t, 'x', 'v3')) == {'action': 'respond', 'source': 'lookup_0', 'text': 'yep'}
+    assert t.calls[-1] == ('complete', 'respond')
+    assert asyncio.run(run_eval.predict(T(s, '{"action": "respond", "text": "hi"}'), 'x', 'v3')) is None
+
+
+def test_v3_scores_source_and_hold():
+    from app.synth.score import score
+    d = '<assistant_action after=0>{"action": "delegate", "task": "abbey road year", "id": "lookup_0"}</assistant_action>\n'
+    t = '<stream_event index=1 t+5ms source=tool state=active revised=false tool_id=lookup_0>\n1969\n</stream_event>\n'
+    hold_stream = ('<stream_event index=0 t+0ms source=user state=active revised=false>\nabbey road year?\n</stream_event>\n'
+                   + d + t + '<current_text>\nabbey road year?\n</current_text>\n<PREDICT_THIS_ACTION>')
+    rows = [{'point_id': 'a', 'stream_text': hold_stream, 'gold': {'action': 'idle'}},
+            {'point_id': 'b', 'stream_text': 'x', 'gold': {'action': 'respond', 'source': 'lookup_0'}},
+            {'point_id': 'c', 'stream_text': 'x', 'gold': {'action': 'skip', 'source': 'lookup_1', 'reason': 'r'}}]
+    preds = [{'point_id': 'a', 'action': {'action': 'respond', 'source': 'lookup_0'}},
+             {'point_id': 'b', 'action': {'action': 'respond', 'source': 'lookup_0'}},
+             {'point_id': 'c', 'action': {'action': 'skip', 'source': 'lookup_0', 'reason': 'r'}}]
+    o = score(rows, preds)['overall']
+    assert o['source_accuracy'] == {'n': 2, 'value': 0.5}
+    assert o['hold_correctness'] == {'n': 1, 'value': 0.0} and o['premature_respond']['value'] == 1.0
+    assert o['accuracy']['respond'] == {'n': 1, 'value': 1.0}

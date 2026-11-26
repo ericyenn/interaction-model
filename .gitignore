@@ -19,8 +19,16 @@ playwright-report/
 test-results/
 *.tsbuildinfo
 
-# Private datasets, run artifacts, and local tools
-data/
+# Private datasets, run artifacts, and local tools.
+# Root data/ is ignored except the pipeline scripts and docs under data/synth (no datasets, labels or logs).
+/data/**
+!/data/**/
+!/data/synth/*.py
+!/data/synth/*.md
+!/data/synth/v3/*.py
+!/data/synth/v3/*.sh
+# The backend's local session database (INTERACTION_DB=data/playground.sqlite resolves under backend/)
+backend/data/
 /runs/
 /results/
 .superpowers/

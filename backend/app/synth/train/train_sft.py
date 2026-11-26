@@ -12,6 +12,10 @@ Continuing training needs a training-state path (`create_training_client_from_st
 they are shared. A sampler checkpoint carries no optimizer state and is not accepted as a training
 state. So v2 is a fresh run from the base model, as the spec's default says.
 
+v3 can continue from our own `sft_2000` training state: `--init_from tinker://<run>/weights/final` loads those
+weights with a fresh optimizer (`create_training_client_from_state`). A run's own log-dir checkpoint still
+resumes first. Running this is a paid operation: ask the user before starting it.
+
 Cost: Tinker prices are in `spend.TINKER_PRICES`. The estimate counts tokens with the same renderer as
 training (`app.trained_policy.get_renderer`), loaded from the local Hugging Face cache only (offline);
 if the tokenizer is not cached it fails with a clear error and never falls back silently. The
@@ -36,7 +40,7 @@ LEDGER_PATH = ROOT / 'data/synth/spend.json'
 RUNS_DIR = ROOT / 'data/synth/runs'
 TINKER_CAP_USD = 25.0
 STEP_LIMIT_USD = 12.0
-PROMPT_VERSION = 'v2'  # build_sft writes v2 prompts only; serve the result with TINKER_PROMPT_VERSION=v2
+PROMPT_VERSION = 'v3'  # build_sft writes v3 prompts only (the live app cannot serve v3 yet)
 TOKEN_COUNTER_OVERRIDE = None  # tests only: a token_counter(messages) -> int used by main()
 
 
@@ -152,6 +156,31 @@ def to_datums(examples, renderer, max_length):
             for ex in examples]
 
 
+def check_init_from(path: str) -> str | None:
+    """Why `path` cannot initialise training, or None. Only a `tinker://.../weights/<name>` training state can;
+    a sampler checkpoint carries no training state."""
+    if not path.startswith('tinker://'):
+        return f'--init_from must be a tinker:// path, got {path!r}'
+    if '/sampler_weights/' in path:
+        return '--init_from needs a training-state path (.../weights/<name>), not a sampler_weights path'
+    if '/weights/' not in path:
+        return '--init_from needs a training-state path of the form tinker://<run>/weights/<name>'
+    return None
+
+
+def make_client(service, args, resume) -> tuple[object, int]:
+    """(training client, first step): the run's own checkpoint resumes first; else `--init_from` loads a
+    training state with a fresh optimizer; else a fresh LoRA on the base model."""
+    if resume and resume.batch:
+        print(f'resuming from step {resume.batch}')
+        return service.create_training_client_from_state_with_optimizer(resume.state_path).result(), resume.batch
+    init = getattr(args, 'init_from', None)
+    if init:
+        print('initialising from the given training state (fresh optimizer)')
+        return service.create_training_client_from_state(init).result(), 0
+    return service.create_lora_training_client(base_model=args.model, rank=args.rank).result(), 0
+
+
 def run_training(args, progress: 'Progress | None' = None) -> dict:
     """The friend's training loop. Returns {'sampler_path', 'state_path'} of the final checkpoint."""
     from dotenv import load_dotenv
@@ -175,14 +204,7 @@ def run_training(args, progress: 'Progress | None' = None) -> dict:
     print(f'{len(train)} train examples, {n_batches} batches/epoch, {total_steps} steps total')
 
     service = tinker.ServiceClient(api_key=os.environ['TINKER_API_KEY'])
-    resume = checkpoint_utils.get_last_checkpoint(str(log_dir))
-    if resume and resume.batch:
-        client = service.create_training_client_from_state_with_optimizer(resume.state_path).result()
-        start_step = resume.batch
-        print(f'resuming from step {start_step}')
-    else:
-        client = service.create_lora_training_client(base_model=args.model, rank=args.rank).result()
-        start_step = 0
+    client, start_step = make_client(service, args, checkpoint_utils.get_last_checkpoint(str(log_dir)))
 
     progress.total_steps = total_steps
     with (log_dir / 'metrics.jsonl').open('a') as metrics_f:
@@ -253,11 +275,15 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument('--estimate-only', action='store_true', help='print the estimate and exit')
     ap.add_argument('--approved', action='store_true', help="the user's go-ahead for a run over $12")
     ap.add_argument('--chars-per-token-estimate', action='store_true', help='approximate chars/4 token count')
+    ap.add_argument('--init_from', help='tinker://<run>/weights/<name>: start from this training state (fresh optimizer)')
     return ap
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.init_from and (problem := check_init_from(args.init_from)):
+        print(f'error: {problem}', file=sys.stderr)
+        return 7
     if args.model not in TINKER_PRICES:
         print(f'error: unknown model {args.model!r}; priced models: {sorted(TINKER_PRICES)}', file=sys.stderr)
         return 6

@@ -12,7 +12,7 @@ from app.synth.points import LabeledPoint, SessionRun, ToolScript, run_session
 
 IDLE = {'action': 'idle'}
 MARK = {'action': 'mark', 'kind': 'date', 'style': 'highlight', 'span': 'beta'}
-DELEGATE = {'action': 'delegate', 'tool': 'lookup', 'args': {'query': 'capital of Egypt'}}
+DELEGATE = {'action': 'delegate', 'task': 'capital of Egypt'}
 
 
 def idle(_text):
@@ -71,17 +71,27 @@ def test_delegate_schedules_a_tool_result_after_delay_and_it_triggers_a_decision
     tool_points = [p for p in points if p.trigger == 'tool']
     assert len(tool_points) == 1
     tp = tool_points[0]
-    assert 'lookup_0' in tp.stream_text and 'lookup_ready' in tp.stream_text
+    assert 'tool_id=lookup_0>' in tp.stream_text and 'status=' not in tp.stream_text
     assert 'lookup_0' not in points[0].stream_text
     # the delegate finished at start + 1.2 and the result lands 2.5 s later; the decision it
     # triggers starts then, or when the slot frees up if another decision is still running
     assert tp.t >= points[0].t + 1.2 + 2.5 - 0.0011
 
 
-def test_delegate_without_matching_script_adds_no_tool_point():
+def test_delegate_without_matching_script_falls_back_only_to_the_single_unused_script():
     keys = burst('hello there friend ', 0.0, step=0.05)
-    points, _ = run(keys, lambda t: DELEGATE, tools=[ToolScript('nomatch', 'x')])
-    assert all(p.trigger != 'tool' for p in points)
+    once = {'done': False}
+
+    def one_delegate(_t):
+        if once['done']:
+            return IDLE
+        once['done'] = True
+        return DELEGATE
+    points, _ = run(keys, one_delegate, tools=[ToolScript('nomatch', 'x')])
+    assert any(p.trigger == 'tool' for p in points)  # a paraphrased task still gets the only script
+    once['done'] = False
+    points, _ = run(keys, one_delegate, tools=[ToolScript('nomatch', 'x'), ToolScript('other', 'y')])
+    assert all(p.trigger != 'tool' for p in points)  # two candidates: no guessing
 
 
 def snaps(*items):
@@ -323,7 +333,7 @@ def test_a_tool_result_resets_the_chain():
 
 @pytest.mark.parametrize('action', [
     DELEGATE, {'action': 'skip', 'source': 'lookup_0', 'reason': 'x'},
-    {'action': 'respond', 'text': 'hi'}, {'action': 'integrate', 'text': 'hi', 'source': 'lookup_0'}])
+    {'action': 'respond', 'source': 'lookup_0'}])
 def test_non_mark_answers_make_no_followup(action):
     sr = stepped([action], ONE)
     assert all(p.trigger != 'followup' for p in sr.points)
@@ -368,10 +378,10 @@ def test_a_mark_answered_while_the_stream_moved_makes_the_regular_decision_not_a
 
 def test_recorded_prior_lines_are_canonical_whatever_the_answer_shape():
     s = snaps((0.0, 'alpha beta ', True), (10.0, 'alpha beta gamma ', True), (20.0, 'alpha beta gamma delta ', True))
-    scrambled = {'args': {'query': 'capital of austria'}, 'tool': 'lookup', 'action': 'delegate', 'note': 'x'}
+    scrambled = {'task': 'capital of austria', 'action': 'delegate', 'note': 'x'}
     sr = stepped([scrambled, {'style': 'highlight', 'spans': ['beta'], 'kind': 'word', 'action': 'mark', 'extra': 1}], s)
     lines = [l for p in sr.points for l in PRIOR.findall(p.stream_text)]
-    assert any('{"action": "delegate", "tool": "lookup", "args": {"query": "capital of austria"}}' in l for l in lines)
+    assert any('{"action": "delegate", "task": "capital of austria", "id": "lookup_0"}' in l for l in lines)
     assert any('{"action": "mark", "kind": "word", "spans": ["beta"], "style": "highlight"}' in l for l in lines)
     assert not any('note' in l or 'extra' in l for l in lines)
 
@@ -392,8 +402,8 @@ def test_a_restart_keeps_the_prior_mark_and_the_tool_event_in_the_next_point():
     assert sr._sb.restarts == 1
     i_text, i_mark, i_tool = last.index('ALPHA beta gamma'), last.index('"spans": ["beta"]'), last.index('lookup_0')
     assert i_text < i_mark < i_tool
-    assert '<assistant_action after=0>' in last and 'lookup_ready' in last
-    assert '"tool": "lookup"' in last  # the delegate line is carried too
+    assert '<assistant_action after=0>' in last and 'tool_id=lookup_0>' in last
+    assert '"task": "capital of Egypt", "id": "lookup_0"' in last  # the delegate line is carried too
 
 
 def test_a_restart_drops_a_carried_mark_whose_word_was_edited_away():

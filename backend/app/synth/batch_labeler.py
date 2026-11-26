@@ -38,8 +38,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from ..schema import ACTIONS, REQUIRED_KEYS, canonical_action, system_prompt
-from .checks import check_point
+from ..schema import ACTIONS_V3, REQUIRED_KEYS_V3, canonical_action, system_prompt
+from .checks import check_point, current_text_of, delegate_state
 from .labeler import TEACHER_RULES
 from .points import PendingPoint, SessionRun
 
@@ -120,6 +120,85 @@ def select_point(point: PendingPoint, asked_so_far: int, seed: int, rates: AskRa
     return u < (rate if point.trigger == 'restart' else rate * scale)
 
 
+WINDOW_MAX_ASKS = 12  # safety bound on asked non-tool points per session in window mode
+DELEGATE_ASKS = 3  # asked moments per delegate (the first typing point with its result ready, and pauses)
+_QUESTION = re.compile(r'[^.!?\n]*\?')
+_ISSUED = re.compile(r'<assistant_action after=\d+>\{"action": "delegate"')
+
+
+def _norm(text: str) -> str:
+    return re.sub(r'\s+', ' ', text).strip().lower()
+
+
+@dataclass
+class WindowCtx:
+    """Per-session state of window selection: the cues still to see and what was asked per delegate.
+
+    `cues` are the strings whose first full appearance is a decision moment: the request (instruction), a deleted
+    request, a second request, a contradicting claim, and every question sentence of the final text."""
+    cues: list[str]
+    not_for_me: bool = False
+    max_asks: int = WINDOW_MAX_ASKS
+    asked: int = 0
+    seen: set = field(default_factory=set)
+    pause_due: bool = False
+    by_delegate: dict = field(default_factory=dict)  # id -> {'n': asks, 'typing': bool, 'pause_text': str}
+
+    @classmethod
+    def for_scenario(cls, text: str, instruction: str | None, noise: dict, not_for_me: bool) -> 'WindowCtx':
+        noise = noise or {}
+        cues = [instruction or ''] + [str(noise.get(k) or '') for k in ('deleted_request', 'second_request',
+                                                                        'contradiction')]
+        cues += [q for q in _QUESTION.findall(text) if len(q.split()) >= 3]
+        return cls(cues=list(dict.fromkeys(c for c in (_norm(x) for x in cues) if c)), not_for_me=not_for_me)
+
+
+def select_window(point: PendingPoint, ctx: WindowCtx) -> bool:
+    """Window selection (mutates `ctx`). Asked:
+    1. every tool point;
+    2. the first point whose current text holds a cue in full (once per cue);
+    3. a follow-up point while a delegate is open (after a skip or respond, or a mark);
+    4. per open delegate, at most DELEGATE_ASKS: the first point with its result ready while the user is typing
+       (state=active), and every pause (state=paused) whose text differs from the last pause asked for it;
+    5. the first pause after a cue: in not-for-me sessions always, otherwise while no delegate has been issued
+       yet (the cue point may have been labelled idle, e.g. a request without its final punctuation).
+    Moments come from the latest user event's state, not the trigger. At most `ctx.max_asks` non-tool points."""
+    if point.trigger == 'tool':
+        return True
+    if ctx.asked >= ctx.max_asks:
+        return False
+    text = _norm(current_text_of(point.stream_text))
+    ready, pending, state = delegate_state(point.stream_text)
+    want = False
+    new = [c for c in ctx.cues if c not in ctx.seen and c in text]
+    if new:
+        ctx.seen.update(new)
+        ctx.pause_due = True
+        want = True
+    elif point.trigger == 'followup' and (ready or pending):
+        want = True
+    elif ctx.pause_due and state == 'paused' and (ctx.not_for_me or not _ISSUED.search(point.stream_text)):
+        ctx.pause_due = False
+        want = True
+    else:
+        for d in ready + pending:
+            b = ctx.by_delegate.setdefault(d, {'n': 0, 'typing': False, 'pause_text': None})
+            if b['n'] >= DELEGATE_ASKS:
+                continue
+            if state == 'active' and d in ready and not b['typing']:
+                b['typing'] = True
+            elif state == 'paused' and b['pause_text'] != text:
+                b['pause_text'] = text
+            else:
+                continue
+            b['n'] += 1
+            want = True
+            break
+    if want:
+        ctx.asked += 1
+    return want
+
+
 @dataclass
 class Pending:
     point_id: str
@@ -148,6 +227,7 @@ class RoundState:
     answers_path: Path | None = None  # every accepted answer (and drop) is appended here
     stored: dict[tuple[str, int], dict] = field(default_factory=dict)  # resume: logged answers not yet replayed
     replayed: int = 0
+    windows: dict[str, WindowCtx] | None = None  # window mode: session id -> its selection state
 
     def __post_init__(self) -> None:
         if self.salt is None:
@@ -178,7 +258,7 @@ class RoundState:
 
 
 def write_rules(path: Path) -> None:
-    path.write_text(system_prompt('v2') + '\n' + TEACHER_RULES)
+    path.write_text(system_prompt('v3') + '\n' + TEACHER_RULES)
 
 
 def export_round(runs: dict[str, SessionRun], out_path: Path, max_items: int = 40,
@@ -222,9 +302,13 @@ def _next_selected(run: SessionRun, sid: str, state: RoundState) -> Pending | No
         point = adopted[0] if adopted is not None else run.next_point()
         if point is None:
             return None
-        if sid not in state.scales:
-            state.scales[sid] = 1.0 if state.rates.all else rate_scale(run.dry_points(), state.rates)
-        if select_point(point, state.asked.get(sid, 0), state.seed, state.rates, state.scales[sid]):
+        if state.windows is not None:
+            chosen = select_window(point, state.windows[sid])
+        else:
+            if sid not in state.scales:
+                state.scales[sid] = 1.0 if state.rates.all else rate_scale(run.dry_points(), state.rates)
+            chosen = select_point(point, state.asked.get(sid, 0), state.seed, state.rates, state.scales[sid])
+        if chosen:
             if point.trigger not in ('tool', 'followup'):
                 state.asked[sid] = state.asked.get(sid, 0) + 1
             if _replay(run, sid, point, state):
@@ -253,8 +337,8 @@ def _replay(run: SessionRun, sid: str, point, state: RoundState) -> bool:
 
 
 def _well_formed(action: object) -> bool:
-    return (isinstance(action, dict) and action.get('action') in ACTIONS
-            and all(k in action for k in REQUIRED_KEYS[action['action']]))
+    return (isinstance(action, dict) and action.get('action') in ACTIONS_V3
+            and all(k in action for k in REQUIRED_KEYS_V3[action['action']]))
 
 
 def import_round(runs: dict[str, SessionRun], labels_path: Path, state: RoundState | None = None) -> dict:
@@ -287,7 +371,7 @@ def import_round(runs: dict[str, SessionRun], labels_path: Path, state: RoundSta
             res['failed_checks'] += 1
             _fail(runs[sid], state, sid, pend, '; '.join(problems), res)
             continue
-        label = canonical_action(action)  # the stored label is canonical (checks passed)
+        label = canonical_action(action, 'v3')  # the stored label is canonical (checks passed)
         runs[sid].answer(label)
         state.log_answer(sid, pend.index, pend.stream_text, label)
         del state.pending[sid]
@@ -318,9 +402,9 @@ ANSWERS = 'answers.jsonl'
 _ROUND = re.compile(r'round_(\d+)\.jsonl$')
 
 
-def drive(runs: dict[str, SessionRun], work_dir: Path, labeler_hook: Callable[[Path], Path],
+def drive(runs: dict[str, SessionRun], work_dir: Path, labeler_hook: Callable[[Path], Path | None],
           max_items: int = 40, max_rounds: int = 10_000, ask_rates: AskRates | None = None,
-          seed: int = 0, resume: bool = False) -> dict:
+          seed: int = 0, resume: bool = False, windows: dict[str, WindowCtx] | None = None) -> dict:
     """Run rounds until every session is finished. `labeler_hook(round_file) -> labels_file`.
 
     `ask_rates=None` asks every point; otherwise `select_point` picks the asked subset and the rest
@@ -341,16 +425,25 @@ def drive(runs: dict[str, SessionRun], work_dir: Path, labeler_hook: Callable[[P
         raise FileExistsError(f'{work_dir} holds round files or {ANSWERS} from an earlier run; pass resume=True '
                               '(--resume) to continue it, or use a new work dir')
     state = RoundState(seed=seed, rates=ask_rates if ask_rates is not None else AskRates.everything(),
-                       answers_path=log, stored=stored)
+                       answers_path=log, stored=stored, windows=windows)
     log.touch()
     first = max(done, default=0)
+    if resume and first and not (work_dir / f'round_{first:03d}.imported').exists():
+        first -= 1  # the last round was written but never imported: export it again (same rows) and import it
     total = {'rounds': 0, 'accepted': 0, 'invalid': 0, 'failed_checks': 0, 'unknown': 0, 'dropped': 0}
     while total['rounds'] < max_rounds:
         round_file = work_dir / f'round_{first + total["rounds"] + 1:03d}.jsonl'
         if export_round(runs, round_file, max_items, state) == 0:
             break
         total['rounds'] += 1
-        res = import_round(runs, Path(labeler_hook(round_file)), state)
+        labels = labeler_hook(round_file)
+        if labels is None:  # step mode: this round is not labelled yet; a later resume imports it
+            state.save(work_dir / 'state.json')
+            return {**total, 'pending_round': str(round_file), 'dropped_points': list(state.dropped_points),
+                    'unselected': list(state.unselected), 'unfinished': sorted(s for s in runs if s not in state.finished),
+                    'replayed': state.replayed, 'unused_answers': len(state.stored)}
+        res = import_round(runs, Path(labels), state)
+        (work_dir / f'round_{first + total["rounds"]:03d}.imported').touch()
         for k, v in res.items():
             total[k] += v
         state.save(work_dir / 'state.json')

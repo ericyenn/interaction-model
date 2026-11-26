@@ -99,3 +99,5 @@ a{color:inherit;text-underline-offset:3px;text-decoration-thickness:1px}
  .placeholder{top:18px;left:18px;right:18px;font-size:17px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.card-query{margin:.25rem 0 0;font-size:.8rem;opacity:.6}

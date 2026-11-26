@@ -1,71 +1,115 @@
 # Training and evaluation
 
-The active implementation is `backend/app/synth/`. Install its pinned environment with `cd backend && uv sync --group dev`. The frontend has its own npm environment. The previous independent root-level training scripts and requirements file are retired.
-
-## Completed SFT run
-
-Run `sft_2000` completed on November 17, 2026, starting a fresh LoRA adapter from `Qwen/Qwen3.6-35B-A3B`, without loading an earlier SFT checkpoint. Settings: 2 epochs, rank 32, learning rate 0.0003 with linear decay, batch size 32, maximum length 4096, seed 0. Multi-turn general examples expand to 3,159 supervised examples; the trainer uses 98 full batches per epoch, for 196 optimizer steps.
-
-The training file has 3,000 rows: 2,000 interaction decisions (1,163 idle and 837 non-idle) plus 1,000 general examples from the cached `HuggingFaceH4/no_robots` training split. The interaction data merges the pilot and full runs under the same teacher rules. Three reviewed full-run labels were corrected before the merge. Idle sampling removes whole training examples; the stream inside every retained example stays intact. The final selection restores 326 train-split idle rows from the balanced build, using the existing seeded hash ordering and preserving the long-document cap. The general examples use the existing seeded shuffle. See the local `data/synth/prepared/build_report.json` for selection details.
-
-Validation is 852 synthetic points from 143 held-out sessions, with no shared train/validation sessions. This same set supplies epoch-end loss and can be used by the behavioral evaluator; it is not a separate final test set. Validation NLL was 0.0326132 after epoch one and 0.0311446 after epoch two. No pre-training baseline loss or behavioral accuracy was measured. Real traces were not trained on; independent real-trace test construction belongs to the partner and is currently paused here.
+Everything runs from `backend/` with its pinned environment (`uv sync --group dev`). The code is in
+`backend/app/synth/`. The per-run scripts are in `data/synth/v3/`. The **datasets, labels and run logs are not in
+git** (`data/` is ignored apart from scripts), so a fresh clone can read the pipeline but needs a data handoff
+to rerun it. Training and evaluation on Tinker cost money; tests never make paid calls.
 
 ## Checkpoints
 
-Base model: `Qwen/Qwen3.6-35B-A3B`. Prompt version: **v2**.
+All on Tinker, base model `Qwen/Qwen3.6-35B-A3B`, LoRA rank 32.
 
-Sampler (inference/evaluation):
+| Run | Prompt | Started from | What changed | Sampler path (for the app / eval) |
+|---|---|---|---|---|
+| **sft_v3b** (current) | v3 | sft_2000 | v3 actions; respond writes its reply `text` | `tinker://8d039cc0-20ff-5790-b65a-f102804fb350:train:0/sampler_weights/final` |
+| sft_v3 | v3 | sft_2000 | v3 actions, respond without text (superseded by v3b) | `tinker://cc7f51a6-18e9-56a6-a9b7-920a00fd77fe:train:0/sampler_weights/final` |
+| sft_2000 | v2 | base | first SFT: 2,000 interaction rows (v2 actions incl. integrate) | `tinker://5a8deabf-6458-5d85-b5c3-0845f73ae9b6:train:0/sampler_weights/final` |
 
-```text
-tinker://5a8deabf-6458-5d85-b5c3-0845f73ae9b6:train:0/sampler_weights/final
-```
+To start further training (e.g. DPO) from a checkpoint, use its `…/weights/final` path instead of
+`sampler_weights` (a sampler checkpoint can't start training, and it can't be downloaded). The sft_v3b
+training state is `tinker://8d039cc0-20ff-5790-b65a-f102804fb350:train:0/weights/final`. That's also what
+`serving/modal_prepare.py` merges for Modal.
 
-Training state (initialize further training such as DPO):
+## The v3 pipeline
 
-```text
-tinker://5a8deabf-6458-5d85-b5c3-0845f73ae9b6:train:0/weights/final
-```
+### 1. Scenarios
 
-Paths identify remote checkpoints; this repository does not contain the weights. Another user needs Tinker access to the owning project and their own credentials. A sampler checkpoint cannot initialize training. The local run record is `data/synth/runs/sft_2000/run.json`.
+A *scenario* describes one typing session: what the user writes, any instruction or request, the scripted
+lookup results (`result_text`, delay, optionally `arrive_after` some text), and factors like a deleted
+request, a second request, or text that contradicts the result.
 
-## Local configuration
+- `data/synth/v3/seeds.jsonl` has 24 handwritten seeds, one per behaviour.
+- `backend/app/synth/grid.py` crosses them into a **factor grid**: 11 groups, about 480 scenarios. It also
+  adapts older lookup scenarios to v3 (`adapt`, `splits`, `export`).
+- The combined set is `data/synth/v3/scenarios.jsonl` (465 after removing personal-fact sessions).
 
-Copy `.env.example` to `.env` at the repository root. Set your own `TINKER_API_KEY`, the sampler path above, `TINKER_BASE_MODEL=Qwen/Qwen3.6-35B-A3B`, and `TINKER_PROMPT_VERSION=v2`. The backend and training script read this root file. Git ignores real `.env` files. No local credential changes are required by the repository cleanup.
+### 2. Typing simulation → decision points
 
-## Commands
+`app.synth.build generate` (code in `typing_sim.py` and `points.py`) types each scenario like a person:
+- about 83 wpm, with pauses, typos and revisions, calibrated from 19 real typing traces
+- the same 350/650/1800 ms sampling clock as the browser
+- the same `StreamBuilder` as the app
 
-These commands run from **backend/** and use the existing prepared local datasets. `data/` is ignored, so a new clone needs those files separately. Do not regenerate or relabel data merely to make missing files appear.
+Lookup results arrive on their script. The simulator executes each labeled action (a delegate gets its
+`lookup_N`, a skip cancels a pending result), so later points see the consequences.
 
-Estimate training without a paid run:
+It asks for a label only at informative moments (`--ask-mode window`, `batch_labeler.select_window`):
+- the first appearance of each cue
+- every tool result
+- follow-ups
+- a few typing/pause points per open delegate
+- capped at 12 points per session
 
-```sh
-uv run python -m app.synth.train.train_sft \
-  --train ../data/synth/sft_train.jsonl \
-  --eval ../data/synth/sft_eval.jsonl \
-  --estimate-only
-```
+### 3. Labeling (Claude as teacher)
 
-The completed run used the following full training command. Running it again is a paid operation; the trainer resumes when the log directory has a compatible checkpoint. Use a new log directory for a deliberate fresh run.
+Labels come from blind Claude labelers, one round at a time (`--step`). Each labeler reads only the rules
+(`labeler.py` `TEACHER_RULES`, the same as the system prompt plus labeling detail) and the streams; it never sees
+the scenario. The procedure is in [data/synth/LABELING.md](../data/synth/LABELING.md). `data/synth/check_labels.py`
+validates every label, using `checks.py`: the right source ids, holds while typing, spans present.
 
-```sh
-uv run python -m app.synth.train.train_sft \
-  --train ../data/synth/sft_train.jsonl \
-  --eval ../data/synth/sft_eval.jsonl \
-  --log_path ../data/synth/runs/sft_2000 \
-  --model Qwen/Qwen3.6-35B-A3B \
-  --epochs 2 --rank 32 --lr 0.0003 --batch_size 32 \
-  --max_length 4096 --seed 0 --save_every 40
-```
+For v3b, each respond also got its reply text:
+- written per the reply rule: 1–2 sentences, under 300 characters, the user's register, only facts from the result
+- checked for grounding, so every number and name must appear in the result or the user's text
+- merged by `data/synth/v3/merge_replies.py`
 
-Plan behavioral validation without model calls:
+### 4. Build the SFT files
 
-```sh
-uv run python -m app.synth.run_eval \
-  --eval ../data/synth/sft_eval_rows.jsonl \
-  --sampler 'tinker://5a8deabf-6458-5d85-b5c3-0845f73ae9b6:train:0/sampler_weights/final' \
-  --prompt-version v2 \
-  --out ../data/synth/runs/sft_2000/behavioral_validation.json \
-  --list
-```
+`data/synth/v3/build_v3b.py` → `data/synth/sft_v3b_{train,eval,eval_rows}.jsonl`:
+- **823 grid rows:** delegate 295, idle 236, respond 167, skip 125
+- **600 replay rows:** v2-era idle and mark rows re-wrapped in the v3 prompt, so marking isn't forgotten
+- **500 general chat rows:** from `HuggingFaceH4/no_robots`
+- **Held-out eval:** 242 points, with sessions split by scenario and never shared with train
+- **Length check:** rows over the 3,000-token prompt cap are dropped by id (`over_cap*.json`), as found by
+  `check_lengths_v3b.py` with the real tokenizer
 
-`app.synth.build sft` builds chat-format files and defaults to approximately half idle among interaction points. That default does not reproduce the final 2,000-point selection above. `app.synth.train.eval_sft` remains a separate action-only reference evaluator; `app.synth.run_eval` is the primary evaluator for action and mark-location scoring. The `app.probe_trained` access probe uses the legacy v1 prompt; it is not a v2 model-quality evaluation.
+### 5. Train (Tinker)
+
+`data/synth/v3/presft_v3b.sh` runs the free checks: the tests, prompt lengths, and the exact cost estimate. Then
+`sft_v3b.sh` trains with `app.synth.train.train_sft`:
+- starts from sft_2000 (`--init_from`)
+- 2 epochs, LR 1e-4, batch 32, max length 4096, seed 0
+- logs to `data/synth/runs/sft_v3b`
+- cost about $5.40
+- resumable from its last checkpoint
+
+### 6. Evaluate
+
+`data/synth/v3/eval_v3b.sh` runs `app.synth.run_eval` on two held-out sets: the 242 v3 points and 189
+mark/idle points. `report_v3b.py` then writes `runs/sft_v3b/report.md`. `eval_v3b_modal.sh` does the same
+against the Modal server (`--backend modal`) as a parity check. The scorer is `score.py`: per-action
+correctness, source accuracy, holds, premature responds, reply grounding, and mark span recall and precision.
+
+## Results (held-out, synthetic)
+
+| | sft_v3 | sft_v3b (Tinker) | sft_v3b (Modal) |
+|---|---|---|---|
+| delegate (n=71) | 70 | 71 | 71 |
+| respond (n=43) | 42 | 39 | 39 |
+| skip (n=28) | 27 | 27 | 27 |
+| idle (n=100) | 77 | 76 | 78 |
+| hold while typing / premature respond | 0.90 / 0 | 0.90 / 0 | 0.90 / 0 |
+| mark recall / precision (mark set) | 0.82 / 0.84 | 0.83 / 0.85 | 0.81 / 0.83 |
+| reply grounded | – | 0.82 | 0.82 |
+
+The weak spots:
+- **Interrupts:** a respond while typing, on a contradiction. v3b is a bit more cautious than v3 here.
+- **Idle over-triggering:** about 20 of 100 idle points get a respond or delegate.
+
+These are synthetic validation points, not real-user accuracy. Real-trace test construction is paused.
+
+## Older material
+
+- sft_2000 (v2) was built from `data/synth/{pilot,full}` with `app.synth.build sft` plus a custom idle
+  selection. Its files are `data/synth/sft_{train,eval}.jsonl`.
+- Designs and plans for each stage are in [docs/history/](history/). They describe their own time, not
+  necessarily the current code.

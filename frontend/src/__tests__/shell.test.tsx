@@ -53,6 +53,15 @@ test('the action panel shows only the latest decision, and cards sit inline with
  expect(screen.getByRole('link',{name:'NASA'})).toHaveAttribute('href','https://example.test/apollo')
 })
 
+test('a v3 reply card shows the reply and the lookup it answers',async()=>{
+ const replied={...session,cards:[{id:'c2',text:'abbey road came out in 1969, perfect for the playlist',source:null,query:'year abbey road came out'}]}
+ fetchMock.mockImplementation(async()=>new Response(JSON.stringify(replied),{status:200}))
+ render(<App/>)
+ await waitFor(()=>expect(screen.getByText('abbey road came out in 1969, perfect for the playlist')).toBeVisible())
+ expect(screen.getByText('Reply')).toBeVisible()
+ expect(screen.getByText('re: year abbey road came out')).toBeVisible()
+})
+
 test('the status line names what the latest executed decision did',async()=>{
  const marked={...decision('m',.842),action:{kind:'mark',quote:'basically',start:10,end:19} as Decision['action']}
  fetchMock.mockImplementation(async()=>new Response(JSON.stringify({...session,decisions:[marked]}),{status:200}))

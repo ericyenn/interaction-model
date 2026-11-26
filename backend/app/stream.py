@@ -14,6 +14,15 @@ from .schema import assign_occurrences, mark_spans, normalize_mark, render_prior
 TOO_LONG = 'Document is longer than the model prompt limit'
 
 
+def _render_event(e: Event, version: str) -> str:
+    """`render_event`, except that v3 tool events carry no `status` (v3 results never fail)."""
+    if version != 'v3' or e.source != 'tool':
+        return render_event(e)
+    attrs = (f'index={e.index} t+{e.t_ms}ms source={e.source} state={e.state} '
+             f'revised={str(e.revised).lower()} tool_id={e.tool_id}')
+    return f'<stream_event {attrs}>\n{e.text}\n</stream_event>'
+
+
 def _render(events: list[Event], prior: list[PriorAction], version: str = 'v2') -> str:
     """`model_schema.render_stream`, except that prior actions are never dropped.
 
@@ -36,13 +45,16 @@ def _render(events: list[Event], prior: list[PriorAction], version: str = 'v2') 
     def lines_of(p: PriorAction) -> list[str]:
         if p.action.get('action') == 'mark':  # v1: one single-span line per span; v2: one line
             bodies = render_prior_mark(p.action, version)
+        elif version == 'v3' and p.action.get('action') == 'respond':
+            # an earlier reply shows only its source (the text is the user-facing reply, not stream context)
+            bodies = [format_action({'action': 'respond', 'source': p.action.get('source')})]
         else:
             bodies = [format_action(p.action)]
         return [f"<assistant_action after={p.after_index}>{b}</assistant_action>" for b in bodies]
 
     lines = [x for p in leading for x in lines_of(p)]
     for e in events:
-        lines.append(render_event(e))
+        lines.append(_render_event(e, version))
         lines.extend(x for p in by_index.get(e.index, []) for x in lines_of(p))
     lines.append(f"<current_text>\n{current_text(events)}\n</current_text>")
     lines.append(PREDICT_MARKER)
@@ -135,8 +147,8 @@ class StreamBuilder:
                 taken.extend(r for _, r in kept)
                 action = {**action, 'spans': [sp for sp, _ in kept]}
                 after = 0
-            elif kind == 'integrate':
-                after = new_index.get(action.get('source'), 0)
+            elif kind == 'integrate' or (kind in ('skip', 'respond') and 'source' in action):
+                after = new_index.get(action.get('source'), 0)  # v3 skip/respond name their delegate
             elif kind == 'skip':
                 after = last_tool
             else:

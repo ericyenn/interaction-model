@@ -150,7 +150,24 @@ def to_action(parsed: dict[str, Any], text: str, marks: list[dict], tools: list[
         raise ValueError('Model action does not fit the action contract') from None
 
 
-def to_actions(parsed: dict[str, Any], text: str, marks: list[dict], tools: list[dict]) -> tuple[list[Action], list[str]]:
+def _v3_action(parsed: dict[str, Any], tools: list[dict]) -> Action:
+    """v3 delegate (`task`), skip and respond (each names its delegate by `source`)."""
+    kind = parsed['action']
+    if kind == 'delegate':
+        task = parsed.get('task')
+        if not isinstance(task, str) or not task.strip():
+            raise ValueError('Delegate needs a text task')
+        return Action(kind='delegate', query=task)
+    tool = resolve_lookup(tools, parsed.get('source'))
+    if tool is None:
+        raise ValueError('Action names an unknown lookup')
+    if kind == 'skip':
+        return Action(kind='skip', lookup_id=tool['id'], reason=str(parsed['reason']))
+    return Action(kind='respond', lookup_id=tool['id'], text=str(parsed['text']))
+
+
+def to_actions(parsed: dict[str, Any], text: str, marks: list[dict], tools: list[dict],
+               version: str = 'v2') -> tuple[list[Action], list[str]]:
     """The Actions of a parsed model action and the reasons for dropped mark spans.
 
     A mark gives one Action per placeable span, in order, including spans that are already marked
@@ -159,6 +176,10 @@ def to_actions(parsed: dict[str, Any], text: str, marks: list[dict], tools: list
     try:
         if parsed.get('action') == 'mark':
             return _mark_actions(parsed, text, marks, keep_marked=True)
+        if version == 'v3':
+            if parsed.get('action') in ('delegate', 'skip', 'respond'):
+                return [_v3_action(parsed, tools)], []
+            return [_to_action(parsed, text, marks, tools)], []
         return [_to_action(parsed, text, marks, tools)], []
     except ValidationError:
         raise ValueError('Model action does not fit the action contract') from None

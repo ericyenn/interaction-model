@@ -74,7 +74,7 @@ def test_render_prior_mark_v2_one_line_v1_one_per_span():
 
 
 def test_system_prompt_versions():
-    assert PROMPT_VERSIONS == ('v1', 'v2')
+    assert PROMPT_VERSIONS == ('v1', 'v2', 'v3')
     assert system_prompt('v1') == model_schema.SYSTEM_PROMPT
     v2 = system_prompt('v2')
     assert v2 == SYSTEM_PROMPT_V2 != system_prompt('v1')
@@ -82,7 +82,7 @@ def test_system_prompt_versions():
     assert 'in one action, listing the spans in text order' in v2
     assert 'Never mark the same span twice' not in v2
     with pytest.raises(ValueError):
-        system_prompt('v3')
+        system_prompt('v4')
 
 
 def test_v2_prompt_keeps_every_other_rule_word_for_word():
