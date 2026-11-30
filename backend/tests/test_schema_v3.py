@@ -9,7 +9,7 @@ from app.stream import _render
 
 
 def test_prompt_versions_include_v3():
-    assert PROMPT_VERSIONS == ('v1', 'v2', 'v3')
+    assert PROMPT_VERSIONS[:3] == ('v1', 'v2', 'v3')  # v4 is added after v3
 
 
 def test_actions_v3_order():

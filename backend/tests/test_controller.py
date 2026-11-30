@@ -424,25 +424,6 @@ async def test_fixture_integrate_still_requires_verbatim_evidence(tmp_path):
     assert not c.state['cards']
 
 
-async def test_trained_model_echoing_lookup_0_resolves_to_the_real_tool(tmp_path):
-    import math
-    from app.contracts import ACTIONS
-    class Transport(FitTransport):
-        async def score_names(self,prefix):
-            return [math.log(.9) if a=='integrate' else math.log(.02) for a in ACTIONS]
-        async def complete(self,prefix,name):
-            return '{"action": "integrate", "text": "The capital of Egypt is Cairo.", "source": "lookup_0"}'
-    c=setup(tmp_path,TrainedPolicy(Transport()),'tinker')
-    await c.input(text=HELD_TEXT,revision=1,typing=False)
-    tool=add_tool(c)
-    assert tool.id!='lookup_0'
-    await c.step()
-    recorded=c.state['decisions'][-1]
-    assert recorded['outcome']=='executed' and recorded['action']['lookup_id']==tool.id
-    assert c.state['cards'][-1]['source']['id']=='src'
-    assert c.stream.to_json()['prior'][-1]['action']['source']=='lookup_0'
-
-
 async def marked(tmp_path,text,start,end,quote):
     c=setup(tmp_path,FixedPolicy(Action(kind='mark',start=start,end=end,quote=quote,category='filler')))
     await c.input(text=text,revision=1,typing=False)

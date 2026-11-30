@@ -118,7 +118,15 @@ def test_estimate_only_exits_0_no_call_no_logdir(env, capsys):
     assert FAKE_KEY not in out
 
 
-def test_over_cap_with_spend_exits_2_before_call(env, capsys):
+def test_no_total_cap_by_default():
+    from app.synth.train import train_sft
+    assert train_sft.TINKER_CAP_USD == float('inf')
+
+
+def test_over_cap_with_spend_exits_2_before_call(env, capsys, monkeypatch):
+    """The cap mechanism still refuses when a cap is set (the default is now no cap)."""
+    from app.synth.train import train_sft
+    monkeypatch.setattr(train_sft, 'TINKER_CAP_USD', 25.0)
     tmp_path, ledger, calls = env
     SpendLedger(ledger, 25.0).record_usd('tinker:earlier', 24.99999)
     code, out = cli(tmp_path, capsys, counter=lambda m: 1_000_000)

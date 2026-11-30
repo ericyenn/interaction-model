@@ -226,16 +226,16 @@ class SessionRun:
     def _on_finish(self, action: dict, t: float) -> None:
         self._busy_until = None
         try:  # recorded as the app records it: canonical keys, v2 mark form
-            action = canonical_action(action, 'v3' if self.version == 'v3' else 'v2')
+            action = canonical_action(action, self.version if self.version in ('v3', 'v4') else 'v2')
         except ValueError:
             return  # not an action: nothing is recorded, as for a failed live decision
         if mark_spans(action):
             self._sb.record_action(action)
-            if self.version in ('v2', 'v3') and self._followups_left > 0:
+            if self.version in ('v2', 'v3', 'v4') and self._followups_left > 0:
                 self._followups_left -= 1
                 self._followup_due = True
             return
-        if self.version == 'v3':
+        if self.version in ('v3', 'v4'):
             self._finish_v3(action, t)
             return
         self._sb.record_action(action)
@@ -303,7 +303,7 @@ class SessionRun:
 
     def _fit(self) -> str | None:
         """The rendered stream within the token cap, or None when the current text alone cannot fit."""
-        budget = PROMPT_CAP_TOKENS - (prompt_overhead_tokens(self.version) if self.version == 'v3'
+        budget = PROMPT_CAP_TOKENS - (prompt_overhead_tokens(self.version) if self.version in ('v3', 'v4')
                                       else PROMPT_OVERHEAD_TOKENS_V2)
         max_chars = RENDER_MAX_CHARS
         while True:

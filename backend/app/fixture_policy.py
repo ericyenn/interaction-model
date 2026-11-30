@@ -9,7 +9,7 @@ instruction line itself is never marked. Scores are illustrative (provenance
 import asyncio
 import math
 import re
-from .contracts import Action, Decision, utf16_len
+from .contracts import ACTIONS, Action, Decision, utf16_len
 from .tinker_policy import normalize_scores
 
 FILLERS = r'\b(?:basically|actually|literally|um|uh|you know|sort of|kind of)\b'
@@ -62,5 +62,5 @@ class FixturePolicy:
                     action=Action(kind='integrate',destination='card',lookup_id=ready.id,source_id=source.id,text=source.excerpt)
             elif re.search(r"(?:can't remember|cannot remember|blanking|not sure)",s.text,re.I) and not s.tools:
                 action=Action(kind='delegate',query='What year did Apollo 11 land on the Moon?')
-        values=[math.log(.8 if name==action.kind else .03) for name in ('idle','mark','delegate','integrate','skip','respond')]
+        values=[math.log(.8 if name==action.kind else .03) for name in ACTIONS]
         return Decision(snapshot=s.model_copy(deep=True),scores=normalize_scores(values,'fixture'),selected_action=action.kind,action=action,provenance='fixture',latency_ms=80)

@@ -397,7 +397,7 @@ def test_estimate_with_one_prompt_pass_and_a_longer_completion():
 
 # --- v3 ---------------------------------------------------------------------------------------
 
-def test_v3_predict_ignores_integrate_and_parses_v3_shapes():
+def test_v3_predict_ignores_backchannel_and_parses_v3_shapes():
     import asyncio
     import math
 
@@ -412,8 +412,8 @@ def test_v3_predict_ignores_integrate_and_parses_v3_shapes():
         async def complete(self, prefix, name):
             self.calls.append(('complete', name))
             return self.c
-    # ACTIONS order: idle, mark, delegate, integrate, skip, respond. integrate is highest, respond next.
-    s = [math.log(.01), math.log(.01), math.log(.01), math.log(.6), math.log(.02), math.log(.3)]
+    # ACTIONS order: idle, mark, delegate, skip, respond, backchannel. backchannel (not a v3 name) is highest, respond next.
+    s = [math.log(.01), math.log(.01), math.log(.01), math.log(.02), math.log(.3), math.log(.6)]
     t = T(s, '{"action": "respond", "source": "lookup_0", "text": "yep"}')
     assert asyncio.run(run_eval.predict(t, 'x', 'v3')) == {'action': 'respond', 'source': 'lookup_0', 'text': 'yep'}
     assert t.calls[-1] == ('complete', 'respond')
@@ -436,3 +436,41 @@ def test_v3_scores_source_and_hold():
     assert o['source_accuracy'] == {'n': 2, 'value': 0.5}
     assert o['hold_correctness'] == {'n': 1, 'value': 0.0} and o['premature_respond']['value'] == 1.0
     assert o['accuracy']['respond'] == {'n': 1, 'value': 1.0}
+
+
+class Slow(FakeTransport):
+    """Records how many predictions are in flight at once; later rows finish first."""
+    def __init__(self):
+        super().__init__()
+        self.live = self.peak = 0
+
+    async def score_names(self, prefix):
+        import asyncio
+        self.live += 1
+        self.peak = max(self.peak, self.live)
+        await asyncio.sleep(0.01 if prefix == ['T1'] else 0)
+        self.live -= 1
+        return await super().score_names(prefix)
+
+
+def test_concurrency_runs_points_in_parallel_and_keeps_row_order(tmp_path):
+    t = Slow()
+    code, data = run_main(tmp_path, eval_rows(20), lambda s, b=None: t, '--concurrency', '8')
+    assert code == 0
+    assert [p['point_id'] for p in data['predictions']] == [f's:{i}' for i in range(20)]
+    assert data['predictions'][0]['action']['action'] == 'mark'
+    assert 1 < t.peak <= 8
+
+
+def test_concurrency_one_is_sequential(tmp_path):
+    t = Slow()
+    run_main(tmp_path, eval_rows(6), lambda s, b=None: t, '--concurrency', '1')
+    assert t.peak == 1
+
+
+def test_abort_still_fires_with_concurrency(tmp_path):
+    ev = write_eval(tmp_path / 'e.jsonl', eval_rows(30))
+    t = Flaky({f'T{i}' for i in range(30)}, ValueError('Tinker billing is blocked'))
+    with pytest.raises(SystemExit, match='first 5'):
+        run_eval.main(['--eval', str(ev), '--sampler', 's', '--out', str(tmp_path / 'o.json'), '--prompt-version', 'v2',
+                       '--concurrency', '16'], transport_factory=lambda s, b=None: t)

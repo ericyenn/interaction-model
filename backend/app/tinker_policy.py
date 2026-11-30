@@ -12,7 +12,7 @@ from .prompts import messages, parameter_messages
 
 
 def normalize_scores(values, provenance='tinker'):
-    if len(values) != 6 or any(v is None or not math.isfinite(v) or v > 1e-6 for v in values):
+    if len(values) != len(ACTIONS) or any(v is None or not math.isfinite(v) or v > 1e-6 for v in values):
         raise ValueError('All six finite action log probabilities are required')
     peak=max(values)
     weights=[math.exp(v-peak) for v in values]

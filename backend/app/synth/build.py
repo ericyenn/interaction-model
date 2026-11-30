@@ -45,10 +45,10 @@ from typing import Callable
 
 from ..contract import contract_fingerprint
 from ..schema import build_messages, canonical_action, format_action, mark_spans
-from .batch_labeler import ANSWERS, AskRates, WindowCtx, drive
+from .batch_labeler import ANSWERS, AskRates, BoundaryCtx, WindowCtx, drive
 from .checks import current_text_of, is_hold
 from .evalset import condition_of
-from .labeler import TEACHER_RULES_HASH, V2_RULES_HASH
+from .labeler import TEACHER_RULES_HASH, V2_RULES_HASH, rules_hash_for
 from .points import PROMPT_CAP_TOKENS, PROMPT_OVERHEAD_TOKENS, SessionRun, estimate_tokens
 from .review import read_points
 from .scenarios import COVERAGE, LONG_DOC_SHARE, assign_splits, import_scenarios, scaled
@@ -194,7 +194,7 @@ def generate(pilot: bool, seed: int, out_dir: Path, scenarios_path: Path, labele
              profile: TypingProfile | None = None,
              scale: float = 1.0, overwrite: bool = False, ask_rates: AskRates | None = None,
              resume: bool = False, eval_fraction: float = 0.15, max_items: int = 40,
-             ask_mode: str = 'rates') -> Path | None:
+             ask_mode: str = 'rates', version: str = 'v3') -> Path | None:
     """Simulate, label and write `points.jsonl`, `scenario_tags.json`, `report.json` in `out_dir`.
 
     Only a selected subset of points is asked (`ask_rates`, default `AskRates()`; `AskRates.everything()`
@@ -221,8 +221,10 @@ def generate(pilot: bool, seed: int, out_dir: Path, scenarios_path: Path, labele
         raise ValueError(f'no valid scenarios in {scenarios_path}: {bad[:3]}')
     if len({s.id for s in scenarios}) != len(scenarios):
         raise ValueError('duplicate scenario ids')
-    if ask_mode not in ('rates', 'window'):
+    if ask_mode not in ('rates', 'window', 'boundary'):
         raise ValueError(f'unknown ask_mode {ask_mode!r}')
+    if version not in ('v3', 'v4'):
+        raise ValueError(f'generate writes v3 or v4 labels, not {version!r}')
     grid = any(s.category == 'v3_grid' for s in scenarios)
     if grid:  # adapted scenarios keep their source's split; fresh ones are split by hash
         fresh = {s.id for s in scenarios if not s.factors.get('adapted_from')}
@@ -250,14 +252,17 @@ def generate(pilot: bool, seed: int, out_dir: Path, scenarios_path: Path, labele
         profile_source = 'default'
 
     runs = {s.id: SessionRun(s.id, scenario_keystrokes(s, profile, rng_for(seed, s.id)),
-                             rng_for(seed, 'latency:' + s.id), s.tools, token_counter=count) for s in scenarios}
+                             rng_for(seed, 'latency:' + s.id), s.tools, token_counter=count, version=version)
+            for s in scenarios}
     windows = None
+    if ask_mode == 'boundary':
+        windows = {s.id: BoundaryCtx() for s in scenarios}
     if ask_mode == 'window':
         from .grid import NOT_FOR_ME, group_of
         windows = {s.id: WindowCtx.for_scenario(s.text, s.instruction, s.noise, group_of(s) in NOT_FOR_ME)
                    for s in scenarios}
     result = drive(runs, work_dir, labeler_hook, max_items=max_items, ask_rates=ask_rates, seed=seed, resume=resume,
-                   windows=windows)
+                   windows=windows, version=version)
     if result.get('pending_round'):  # step mode: stop here; resume once the round's labels exist
         print(f'round ready: {result["pending_round"]}\n  write labels to: '
               f'{Path(result["pending_round"]).with_suffix(".labels.jsonl")}', flush=True)
@@ -266,7 +271,7 @@ def generate(pilot: bool, seed: int, out_dir: Path, scenarios_path: Path, labele
     dropped = {(d['session_id'], d['index']) for d in result['dropped_points']}
     tags = {s.id: {'category': s.category, 'split': s.split, 'noise': s.noise,
                    **({'factors': s.factors} if s.factors else {})} for s in scenarios}
-    fp = contract_fingerprint('v3')
+    fp = contract_fingerprint(version)
 
     rows = []
     for sid, run in runs.items():
@@ -274,7 +279,7 @@ def generate(pilot: bool, seed: int, out_dir: Path, scenarios_path: Path, labele
             if (sid, p.index) in unselected:
                 continue
             rows.append({**asdict(p), 'point_id': f'{sid}:{p.index}', 'excluded': (sid, p.index) in dropped,
-                         'contract_fingerprint': fp, 'rules_hash': TEACHER_RULES_HASH})
+                         'contract_fingerprint': fp, 'rules_hash': rules_hash_for(version)})
     (out_dir / 'points.jsonl').write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows),
                                           encoding='utf-8')
     (out_dir / 'scenario_tags.json').write_text(json.dumps(tags, ensure_ascii=False, indent=1), encoding='utf-8')
@@ -283,6 +288,7 @@ def generate(pilot: bool, seed: int, out_dir: Path, scenarios_path: Path, labele
                          ('injected' if token_counter else 'chars/4'))
     report['profile'] = {'source': profile_source, **asdict(profile)}
     report['ask_mode'] = ask_mode
+    report['version'] = version
     if grid:
         report['yield'] = yield_report(rows, tags)
     splits = Counter(s.split for s in scenarios)
@@ -761,8 +767,10 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument('--ask-rates', help='JSON object of AskRates fields, e.g. \'{"chunk": 0.1, "cap": 30}\'')
     g.add_argument('--step', action='store_true',
                    help='write one labeling round and exit; rerun with --resume after its labels exist')
-    g.add_argument('--ask-mode', choices=('rates', 'window'), default='rates',
-                   help='window: ask only request, result and pause moments (at most 5 per session, v3 grid runs)')
+    g.add_argument('--ask-mode', choices=('rates', 'window', 'boundary'), default='rates',
+                   help='window: ask only request, result and pause moments (v3 grid runs); '
+                        'boundary: ask every clause/sentence end and pause, the rest idle (v4 reaction runs)')
+    g.add_argument('--version', choices=('v3', 'v4'), default='v3', help='prompt version of the labels')
     s = sub.add_parser('sft', help='build the chat-format train and eval jsonl')
     s.add_argument('--points', type=Path, required=True, help='reviewed points jsonl (review.ingest_review output)')
     s.add_argument('--eval', type=Path, help='reviewed real-trace eval jsonl')
@@ -790,7 +798,7 @@ def main(argv: list[str] | None = None) -> int:
         p = generate(a.pilot, a.seed, a.out_dir, a.scenarios, step_hook if a.step else _file_hook(), a.work_dir, scale=a.scale,
                      overwrite=a.overwrite, ask_rates=rates, resume=a.resume, eval_fraction=a.eval_fraction,
                      profile=DEFAULT_PROFILE if a.profile == 'default' else None, max_items=a.max_items,
-                     ask_mode=a.ask_mode)
+                     ask_mode=a.ask_mode, version=a.version)
         if p is None:
             return 0
         report = json.loads((p.parent / 'report.json').read_text())

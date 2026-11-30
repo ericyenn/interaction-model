@@ -30,3 +30,10 @@ A labeler opens only `rules.md` (system prompt + v3 teacher rules) and the shard
 - `skip` `{"action": "skip", "source": "lookup_N", "reason": "<short>"}`: an open delegate is no longer needed (the user answered it, deleted it, moved on) or its result doesn't answer it.
 - `respond` `{"action": "respond", "source": "lookup_N", "text": "<reply>"}` (v3b: the reply text was added afterwards, see merge_replies.py): a ready result whose need still stands, once the user has paused. Typing means hold (idle), unless the user is writing something that directly contradicts the result.
 - `mark` as before. Priority: skip > respond > delegate > mark > idle.
+
+## v4 reaction runs
+
+Same flow, with `--version v4 --ask-mode boundary` on `generate` (scenarios: `data/synth/v4/scenarios.jsonl`, run dir
+`data/synth/v4/run`) and `--version v4` on `check_labels.py`. `rules.md` then holds the v4 prompt and the "Reactions
+(backchannel)" rules. Only clause/sentence ends and pauses are asked; every other point is idle by rule. Label as a
+reader of the whole stream; the source datasets' emotion labels are never shown and never used as labels.

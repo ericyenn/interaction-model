@@ -7,7 +7,7 @@ import type {Decision,Session} from '../contracts'
 
 function decision(id:string,mark:number):Decision{
  const rest=(1-mark)/5
- return {id,snapshot:{} as Decision['snapshot'],scores:{logprobs:{} as never,probabilities:{idle:rest,mark,delegate:rest,integrate:rest,skip:rest,respond:rest},outside_mass:0,provenance:'fixture'},selected_action:'mark',action:null,outcome:'executed',reason:'',latency_ms:1,provenance:'fixture'}
+ return {id,snapshot:{} as Decision['snapshot'],scores:{logprobs:{} as never,probabilities:{idle:rest,mark,delegate:rest,skip:rest,respond:rest,backchannel:rest},outside_mass:0,provenance:'fixture'},selected_action:'mark',action:null,outcome:'executed',reason:'',latency_ms:1,provenance:'fixture'}
 }
 const session:Session={id:'s1',source:'fixture',snapshot:{session_id:'s1',event_id:0,revision:0,prompt_version:0,generation:0,text:'',prompt:'',typing:false,mode:'paused',tools:[],marks:[],undo_suppressions:[],answered_prompt_version:null},decisions:[decision('old',.111),decision('new',.654)],effects:[],cards:[{id:'c1',text:'Apollo 11 landed in 1969.',source:{id:'src',title:'NASA',url:'https://example.test/apollo',excerpt:''}}],status:'Paused',busy:false,last_event:3,stream:{}}
 
@@ -60,6 +60,14 @@ test('a v3 reply card shows the reply and the lookup it answers',async()=>{
  await waitFor(()=>expect(screen.getByText('abbey road came out in 1969, perfect for the playlist')).toBeVisible())
  expect(screen.getByText('Reply')).toBeVisible()
  expect(screen.getByText('re: year abbey road came out')).toBeVisible()
+})
+
+test('a v4 reaction card shows its emotion, level and text',async()=>{
+ const reacted={...session,cards:[{id:'c3',kind:'backchannel',emotion:'surprise',level:3,text:'wait he WHAT',source:null}]}
+ fetchMock.mockImplementation(async()=>new Response(JSON.stringify(reacted),{status:200}))
+ render(<App/>)
+ await waitFor(()=>expect(screen.getByText('wait he WHAT')).toBeVisible())
+ expect(screen.getByText('surprise · 3')).toBeVisible()
 })
 
 test('the status line names what the latest executed decision did',async()=>{

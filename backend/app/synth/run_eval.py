@@ -1,6 +1,6 @@
 """Score a Tinker sampler on an eval file with the app's own trained scoring path.
 
-  python -m app.synth.run_eval --eval eval.jsonl --sampler tinker://... --out result.json --prompt-version {v1,v2} [--list] [--max-points N] [--yes]
+  python -m app.synth.run_eval --eval eval.jsonl --sampler tinker://... --out result.json --prompt-version {v1,v2} [--list] [--max-points N] [--yes] [--concurrency N]
 
 `--prompt-version` is required (also with `--list`): v1 for the friend's checkpoint, v2 for ours.
 
@@ -138,7 +138,7 @@ async def predict(transport, stream_text: str, version: str = 'v2') -> dict | No
     """The transport scores the six app names; v3 takes the argmax over its five (integrate is ignored)."""
     prefix = transport.prefix(stream_text)
     scores = normalize_scores(await transport.score_names(prefix)).logprobs
-    names = actions_for(version)
+    names = [a for a in actions_for(version) if a in scores]  # scored names only (integrate is no longer scored)
     name = max(names, key=lambda a: scores[a])
     if name == 'idle':
         return {'action': 'idle'}
@@ -146,34 +146,64 @@ async def predict(transport, stream_text: str, version: str = 'v2') -> dict | No
     return parsed if parsed is not None and parsed['action'] == name else None
 
 
-async def run(transport, rows: list[dict], version: str = 'v2') -> dict:
-    """Predictions plus `failed` and `too_long` bookkeeping; raises SystemExit on an early abort."""
+async def run(transport, rows: list[dict], version: str = 'v2', concurrency: int = 1) -> dict:
+    """Predictions (in row order) plus `failed` and `too_long` bookkeeping; raises SystemExit on an early abort.
+
+    The first ABORT_AFTER rows run one at a time so a broken setup aborts before more spend; the rest run
+    up to `concurrency` at once (each point's requests are unchanged, so results match a sequential run)."""
     await asyncio.wait_for(transport.prepare(), timeout=getattr(transport, 'prepare_timeout_s', 45))
-    out, too_long = [], []
     failed = {'count': 0, 'reasons': {}}
-    first_classes: list[str | None] = []
-    for r in rows:
-        cls = None
+
+    async def one(r):
         try:
-            action = await predict(transport, r['stream_text'], version)
+            return r['point_id'], await predict(transport, r['stream_text'], version), None
         except PromptTooLong:
-            too_long.append(r['point_id'])
-            continue
+            return r['point_id'], None, 'too_long'
         except Exception as exc:  # a failed point is unparseable, not a crash; the reason is key-free
-            cls, action = type(exc).__name__, None
-            slot = failed['reasons'].setdefault(cls, {'count': 0, 'reason': safe_reason(exc)})
+            return r['point_id'], None, exc
+
+    def book(res):
+        pid, action, err = res
+        if err == 'too_long':
+            return None, None
+        cls = None
+        if err is not None:
+            cls = type(err).__name__
+            slot = failed['reasons'].setdefault(cls, {'count': 0, 'reason': safe_reason(err)})
             slot['count'] += 1
             failed['count'] += 1
-        if action is None and cls is None:
+        elif action is None:
             cls = 'UnparseableAction'
             failed['count'] += 1
             failed['reasons'].setdefault(cls, {'count': 0, 'reason': 'completion not a valid action of the chosen name'})['count'] += 1
-        out.append({'point_id': r['point_id'], 'action': action})
+        return {'point_id': pid, 'action': action}, cls
+
+    out, too_long, first_classes = [], [], []
+
+    def take(res):
+        pred, cls = book(res)
+        if pred is None:
+            too_long.append(res[0])
+            return
+        out.append(pred)
         if len(first_classes) < ABORT_AFTER:
             first_classes.append(cls)
             if len(first_classes) == ABORT_AFTER and first_classes[0] and len(set(first_classes)) == 1:
                 raise SystemExit(f'aborting: the first {ABORT_AFTER} predictions all failed with {cls}: '
                                  f'{failed["reasons"][cls]["reason"]}')
+
+    i = 0
+    while i < len(rows) and len(first_classes) < ABORT_AFTER:
+        take(await one(rows[i]))
+        i += 1
+    sem = asyncio.Semaphore(max(1, concurrency))
+
+    async def gated(r):
+        async with sem:
+            return await one(r)
+
+    for res in await asyncio.gather(*(gated(r) for r in rows[i:])):
+        take(res)
     return {'predictions': out, 'failed': failed, 'too_long': too_long}
 
 
@@ -187,6 +217,8 @@ def main(argv: list[str] | None = None, transport_factory=None) -> int:
     ap.add_argument('--list', action='store_true', help='print the plan and estimate; make no calls')
     ap.add_argument('--max-points', type=int)
     ap.add_argument('--yes', action='store_true', help='allow a run estimated over $1')
+    ap.add_argument('--concurrency', type=int, default=8,
+                    help='points predicted at once after the first 5 (default 8; 1 = one at a time)')
     ap.add_argument('--backend', choices=('tinker', 'modal'), default='tinker',
                     help='tinker: the --sampler checkpoint; modal: the model served by serving/modal_serve.py (.env MODAL_*)')
     args = ap.parse_args(argv)
@@ -226,7 +258,7 @@ def main(argv: list[str] | None = None, transport_factory=None) -> int:
         transport = (transport_factory or make_transport)(sampler, budget_usd(est['usd'], args.yes))
         record_estimated_spend(f'tinker:eval-{args.eval.stem}', est['usd'], LEDGER_PATH)
     transport.prompt_version = args.prompt_version  # TrainedTransport.prefix renders with it
-    res = asyncio.run(run(transport, rows, args.prompt_version))
+    res = asyncio.run(run(transport, rows, args.prompt_version, args.concurrency))
     skipped = set(res['too_long'])
     scored = [r for r in rows if r['point_id'] not in skipped]
     result = {'eval': str(args.eval), 'prompt_version': args.prompt_version, 'estimate': est,
@@ -237,8 +269,10 @@ def main(argv: list[str] | None = None, transport_factory=None) -> int:
     args.out.write_text(json.dumps(result, indent=1))
     o = result['scores']['overall']
     keys = ('mark_recall', 'false_mark_rate', 'mark_precision', 'idle_correctness')
-    if args.prompt_version == 'v3':
+    if args.prompt_version in ('v3', 'v4'):
         keys += ('hold_correctness', 'source_accuracy', 'reply_grounded')
+    if args.prompt_version == 'v4':
+        keys += ('reaction_recall', 'false_reaction_rate', 'premature_reaction', 'emotion_agreement', 'emotion_acceptable', 'level_agreement')
     for k in keys:
         print(f'{k}: {o[k]["value"]} (n={o[k]["n"]})')
     print(f'failed: {res["failed"]["count"]}, too long: {len(skipped)}')

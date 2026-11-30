@@ -9,14 +9,14 @@ from typing import Any, Callable
 
 from .contract import PIN_FIRST_EVENTS, whole_words
 from .model_schema import PREDICT_MARKER, Event, PriorAction, current_text, format_action, render_event
-from .schema import assign_occurrences, mark_spans, normalize_mark, render_prior_mark
+from .schema import assign_occurrences, mark_spans, normalize_mark, render_prior_mark, uses_v3_stream
 
 TOO_LONG = 'Document is longer than the model prompt limit'
 
 
 def _render_event(e: Event, version: str) -> str:
     """`render_event`, except that v3 tool events carry no `status` (v3 results never fail)."""
-    if version != 'v3' or e.source != 'tool':
+    if not uses_v3_stream(version) or e.source != 'tool':
         return render_event(e)
     attrs = (f'index={e.index} t+{e.t_ms}ms source={e.source} state={e.state} '
              f'revised={str(e.revised).lower()} tool_id={e.tool_id}')
@@ -45,7 +45,7 @@ def _render(events: list[Event], prior: list[PriorAction], version: str = 'v2') 
     def lines_of(p: PriorAction) -> list[str]:
         if p.action.get('action') == 'mark':  # v1: one single-span line per span; v2: one line
             bodies = render_prior_mark(p.action, version)
-        elif version == 'v3' and p.action.get('action') == 'respond':
+        elif uses_v3_stream(version) and p.action.get('action') == 'respond':
             # an earlier reply shows only its source (the text is the user-facing reply, not stream context)
             bodies = [format_action({'action': 'respond', 'source': p.action.get('source')})]
         else:

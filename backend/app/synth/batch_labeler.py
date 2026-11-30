@@ -38,9 +38,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from ..schema import ACTIONS_V3, REQUIRED_KEYS_V3, canonical_action, system_prompt
-from .checks import check_point, current_text_of, delegate_state
-from .labeler import TEACHER_RULES
+from ..schema import ACTIONS_V3, ACTIONS_V4, REQUIRED_KEYS_V3, REQUIRED_KEYS_V4, canonical_action, system_prompt
+from .checks import at_boundary, check_point, current_text_of, delegate_state
+from .labeler import TEACHER_RULES, rules_for
 from .points import PendingPoint, SessionRun
 
 MAX_ATTEMPTS = 2
@@ -153,6 +153,23 @@ class WindowCtx:
         return cls(cues=list(dict.fromkeys(c for c in (_norm(x) for x in cues) if c)), not_for_me=not_for_me)
 
 
+@dataclass
+class BoundaryCtx:
+    """v4 selection state: every boundary or pause is asked (up to `max_asks`); other points are idle by rule."""
+    max_asks: int = 14
+    asked: int = 0
+
+
+def select_boundary(point: PendingPoint, ctx: BoundaryCtx) -> bool:
+    """Ask a point whose latest user chunk ends a clause, sentence or line, or that is a pause."""
+    if point.trigger == 'tool':
+        return True
+    if ctx.asked >= ctx.max_asks or not at_boundary(point.stream_text):
+        return False
+    ctx.asked += 1
+    return True
+
+
 def select_window(point: PendingPoint, ctx: WindowCtx) -> bool:
     """Window selection (mutates `ctx`). Asked:
     1. every tool point;
@@ -228,6 +245,7 @@ class RoundState:
     stored: dict[tuple[str, int], dict] = field(default_factory=dict)  # resume: logged answers not yet replayed
     replayed: int = 0
     windows: dict[str, WindowCtx] | None = None  # window mode: session id -> its selection state
+    version: str = 'v3'  # prompt version of the labels (v4: backchannel allowed)
 
     def __post_init__(self) -> None:
         if self.salt is None:
@@ -257,8 +275,8 @@ class RoundState:
         path.write_text(json.dumps(data, indent=1))
 
 
-def write_rules(path: Path) -> None:
-    path.write_text(system_prompt('v3') + '\n' + TEACHER_RULES)
+def write_rules(path: Path, version: str = 'v3') -> None:
+    path.write_text(system_prompt(version) + '\n' + rules_for(version))
 
 
 def export_round(runs: dict[str, SessionRun], out_path: Path, max_items: int = 40,
@@ -291,7 +309,7 @@ def export_round(runs: dict[str, SessionRun], out_path: Path, max_items: int = 4
         rows.append(row)
     rows.sort(key=lambda r: r['point_id'])  # hash order: row order leaks nothing about sessions
     out_path.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows))
-    write_rules(out_path.parent / 'rules.md')
+    write_rules(out_path.parent / 'rules.md', state.version)
     return len(rows)
 
 
@@ -303,7 +321,8 @@ def _next_selected(run: SessionRun, sid: str, state: RoundState) -> Pending | No
         if point is None:
             return None
         if state.windows is not None:
-            chosen = select_window(point, state.windows[sid])
+            ctx = state.windows[sid]
+            chosen = select_boundary(point, ctx) if isinstance(ctx, BoundaryCtx) else select_window(point, ctx)
         else:
             if sid not in state.scales:
                 state.scales[sid] = 1.0 if state.rates.all else rate_scale(run.dry_points(), state.rates)
@@ -336,9 +355,9 @@ def _replay(run: SessionRun, sid: str, point, state: RoundState) -> bool:
     return True
 
 
-def _well_formed(action: object) -> bool:
-    return (isinstance(action, dict) and action.get('action') in ACTIONS_V3
-            and all(k in action for k in REQUIRED_KEYS_V3[action['action']]))
+def _well_formed(action: object, version: str = 'v3') -> bool:
+    names, required = (ACTIONS_V4, REQUIRED_KEYS_V4) if version == 'v4' else (ACTIONS_V3, REQUIRED_KEYS_V3)
+    return isinstance(action, dict) and action.get('action') in names and all(k in action for k in required[action['action']])
 
 
 def import_round(runs: dict[str, SessionRun], labels_path: Path, state: RoundState | None = None) -> dict:
@@ -362,16 +381,16 @@ def import_round(runs: dict[str, SessionRun], labels_path: Path, state: RoundSta
             continue
         seen.add(pid)
         pend, action = state.pending[sid], row.get('action')
-        if not _well_formed(action):
+        if not _well_formed(action, state.version):
             res['invalid'] += 1
             _fail(runs[sid], state, sid, pend, 'action is not a well-formed JSON action', res)
             continue
-        problems = check_point(pend.stream_text, action)
+        problems = check_point(pend.stream_text, action, state.version)
         if problems:
             res['failed_checks'] += 1
             _fail(runs[sid], state, sid, pend, '; '.join(problems), res)
             continue
-        label = canonical_action(action, 'v3')  # the stored label is canonical (checks passed)
+        label = canonical_action(action, state.version)  # the stored label is canonical (checks passed)
         runs[sid].answer(label)
         state.log_answer(sid, pend.index, pend.stream_text, label)
         del state.pending[sid]
@@ -404,7 +423,8 @@ _ROUND = re.compile(r'round_(\d+)\.jsonl$')
 
 def drive(runs: dict[str, SessionRun], work_dir: Path, labeler_hook: Callable[[Path], Path | None],
           max_items: int = 40, max_rounds: int = 10_000, ask_rates: AskRates | None = None,
-          seed: int = 0, resume: bool = False, windows: dict[str, WindowCtx] | None = None) -> dict:
+          seed: int = 0, resume: bool = False, windows: dict[str, WindowCtx] | None = None,
+          version: str = 'v3') -> dict:
     """Run rounds until every session is finished. `labeler_hook(round_file) -> labels_file`.
 
     `ask_rates=None` asks every point; otherwise `select_point` picks the asked subset and the rest
@@ -425,7 +445,7 @@ def drive(runs: dict[str, SessionRun], work_dir: Path, labeler_hook: Callable[[P
         raise FileExistsError(f'{work_dir} holds round files or {ANSWERS} from an earlier run; pass resume=True '
                               '(--resume) to continue it, or use a new work dir')
     state = RoundState(seed=seed, rates=ask_rates if ask_rates is not None else AskRates.everything(),
-                       answers_path=log, stored=stored, windows=windows)
+                       answers_path=log, stored=stored, windows=windows, version=version)
     log.touch()
     first = max(done, default=0)
     if resume and first and not (work_dir / f'round_{first:03d}.imported').exists():

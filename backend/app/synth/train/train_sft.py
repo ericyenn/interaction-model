@@ -38,7 +38,7 @@ from ..spend import TINKER_PRICES, NeedsApproval, OverCap, SpendLedger
 ROOT = Path(__file__).resolve().parents[4]
 LEDGER_PATH = ROOT / 'data/synth/spend.json'
 RUNS_DIR = ROOT / 'data/synth/runs'
-TINKER_CAP_USD = 25.0
+TINKER_CAP_USD = float('inf')  # no total budget (user, 2026-11-29); spend is still recorded in spend.json
 STEP_LIMIT_USD = 12.0
 PROMPT_VERSION = 'v3'  # build_sft writes v3 prompts only (the live app cannot serve v3 yet)
 TOKEN_COUNTER_OVERRIDE = None  # tests only: a token_counter(messages) -> int used by main()

@@ -32,9 +32,18 @@ from .model_schema import (  # noqa: F401  (re-exported)
     render_stream,
 )
 
-PROMPT_VERSIONS = ('v1', 'v2', 'v3')
-APP_PROMPT_VERSIONS = ('v1', 'v2', 'v3')  # what the live app can execute
+PROMPT_VERSIONS = ('v1', 'v2', 'v3', 'v4')
+APP_PROMPT_VERSIONS = ('v1', 'v2', 'v3', 'v4')  # what the live app can execute
 ACTIONS_V3 = ('idle', 'mark', 'delegate', 'skip', 'respond')
+ACTIONS_V4 = ACTIONS_V3 + ('backchannel',)
+EMOTIONS = ('joy', 'sadness', 'anger', 'disgust', 'fear', 'surprise')
+MAX_BACKCHANNEL_WORDS = 10
+
+
+def uses_v3_stream(version: str) -> bool:
+    """v3 and v4 share the stream format (delegate ids, tool events without status, responds without text)."""
+    return version in ('v3', 'v4')
+
 MAX_SPANS = 8
 
 # mark needs kind and style plus one of span/spans; the span/spans checks are not expressible here,
@@ -43,6 +52,7 @@ REQUIRED_KEYS: dict[str, tuple[str, ...]] = {**model_schema.REQUIRED_KEYS, 'mark
 REQUIRED_KEYS_V3: dict[str, tuple[str, ...]] = {
     'idle': (), 'mark': ('kind', 'style'), 'delegate': ('task',), 'skip': ('source', 'reason'), 'respond': ('source', 'text'),
 }
+REQUIRED_KEYS_V4: dict[str, tuple[str, ...]] = {**REQUIRED_KEYS_V3, 'backchannel': ('emotion', 'level', 'text')}
 
 _V1_MARK_LINE = '- {"action": "mark", "kind": <str>, "span": <exact text from current_text>, "style": "highlight"}'
 _V2_MARK_LINE = ('- {"action": "mark", "kind": <str>, "spans": [<exact text from current_text>, ...], '
@@ -103,6 +113,31 @@ Ignore them.
 """
 
 
+_V3_RESPOND_LINE = '- {"action": "respond", "source": <delegate id>, "text": <your reply to the user>}\n'
+_V4_BACKCHANNEL_LINE = ('- {"action": "backchannel", "emotion": <joy|sadness|anger|disgust|fear|surprise>, "level": <2|3>, '
+                        '"text": <short reaction>}\n')
+_V3_PRIORITY = '- When several actions apply at once: skip > respond > delegate > mark > idle.\n'
+_V4_RULE = ("- Backchannel to react like a friend reading over the user's shoulder, about what was just written: only at the "
+            "end of a clause or sentence, right after a punchline or reveal, or at a pause; never mid-word or mid-clause. "
+            "React at once, even while the user is typing, when a payoff is complete (a joke lands, a twist is revealed); "
+            "when the moment is still building, or the writing is sensitive (a loss, fear for someone), stay idle until the "
+            "user pauses, then react gently. Most moments get no reaction: ordinary writing stays idle unless something is "
+            "genuinely funny, surprising, alarming or upsetting; reactions may follow closely when the moment escalates "
+            "or turns, but never repeat an emotion unless its level rises. emotion is one of the six; level 2 is clear, 3 is strong "
+            "(a mild moment gets no reaction), and the text matches it; text is a short reaction, usually a few words, never more than 10, never advice, an "
+            "answer or a question (that is respond).\n")
+_V4_PRIORITY = '- When several actions apply at once: skip > respond > delegate > backchannel > mark > idle.\n'
+
+
+def _build_v4_prompt() -> str:
+    v3 = SYSTEM_PROMPT_V3
+    assert v3.count(_V3_RESPOND_LINE) == 1 and v3.count(_V3_PRIORITY) == 1
+    return v3.replace(_V3_RESPOND_LINE, _V3_RESPOND_LINE + _V4_BACKCHANNEL_LINE).replace(_V3_PRIORITY, _V4_RULE + _V4_PRIORITY)
+
+
+SYSTEM_PROMPT_V4 = _build_v4_prompt()
+
+
 def system_prompt(version: str) -> str:
     if version == 'v1':
         return model_schema.SYSTEM_PROMPT
@@ -110,6 +145,8 @@ def system_prompt(version: str) -> str:
         return SYSTEM_PROMPT_V2
     if version == 'v3':
         return SYSTEM_PROMPT_V3
+    if version == 'v4':
+        return SYSTEM_PROMPT_V4
     raise ValueError(f'unknown prompt version {version!r}; expected one of {PROMPT_VERSIONS}')
 
 
@@ -125,7 +162,7 @@ def _valid_spans(spans: Any) -> bool:
 def actions_for(version: str) -> tuple[str, ...]:
     """The action names of a prompt version, in scoring order."""
     system_prompt(version)  # validates the version
-    return ACTIONS_V3 if version == 'v3' else ACTIONS
+    return {'v3': ACTIONS_V3, 'v4': ACTIONS_V4}.get(version, ACTIONS)
 
 
 def parse_action(text: str, version: str = 'v2') -> dict[str, Any] | None:
@@ -139,11 +176,14 @@ def parse_action(text: str, version: str = 'v2') -> dict[str, Any] | None:
         obj = json.loads(m.group(0))
     except json.JSONDecodeError:
         return None
-    if version == 'v3':
-        if not isinstance(obj, dict) or obj.get('action') not in ACTIONS_V3:
+    if uses_v3_stream(version):
+        names, required = (ACTIONS_V4, REQUIRED_KEYS_V4) if version == 'v4' else (ACTIONS_V3, REQUIRED_KEYS_V3)
+        if not isinstance(obj, dict) or obj.get('action') not in names:
             return None
+        if obj['action'] == 'backchannel':
+            return obj if valid_backchannel(obj) else None
         if obj['action'] != 'mark':
-            return obj if all(k in obj for k in REQUIRED_KEYS_V3[obj['action']]) else None
+            return obj if all(k in obj for k in required[obj['action']]) else None
     if not isinstance(obj, dict) or obj.get('action') != 'mark':
         return model_schema.parse_action(text)
     if any(k not in obj for k in REQUIRED_KEYS['mark']):
@@ -151,6 +191,13 @@ def parse_action(text: str, version: str = 'v2') -> dict[str, Any] | None:
     if 'span' in obj and 'spans' in obj:
         return None
     return obj if mark_spans(obj) else None
+
+
+def valid_backchannel(obj: dict[str, Any]) -> bool:
+    """emotion one of EMOTIONS; level an int 2..3 (not a bool; level 1 moments are idle); text non-empty, at most MAX_BACKCHANNEL_WORDS words."""
+    level, text = obj.get('level'), obj.get('text')
+    return (obj.get('emotion') in EMOTIONS and type(level) is int and 2 <= level <= 3
+            and isinstance(text, str) and 1 <= len(text.split()) <= MAX_BACKCHANNEL_WORDS)
 
 
 def mark_spans(action: dict[str, Any]) -> list[str]:
@@ -202,6 +249,7 @@ CANONICAL_FIELDS_V3: dict[str, tuple[str, ...]] = {
     'skip': ('action', 'source', 'reason'),
     'respond': ('action', 'source', 'text'),
 }
+CANONICAL_FIELDS_V4: dict[str, tuple[str, ...]] = {**CANONICAL_FIELDS_V3, 'backchannel': ('action', 'emotion', 'level', 'text')}
 
 
 def canonical_action(action: dict[str, Any], version: str = 'v2') -> dict[str, Any]:
@@ -212,7 +260,7 @@ def canonical_action(action: dict[str, Any], version: str = 'v2') -> dict[str, A
     of a known name, a missing field, or a mark with both `span` and `spans`. A canonical
     action is returned unchanged (equal, same key order, so byte-identical when formatted).
     """
-    fields = CANONICAL_FIELDS_V3 if version == 'v3' else CANONICAL_FIELDS
+    fields = {'v3': CANONICAL_FIELDS_V3, 'v4': CANONICAL_FIELDS_V4}.get(version, CANONICAL_FIELDS)
     name = action.get('action') if isinstance(action, dict) else None
     if name not in fields:
         raise ValueError(f'not an action of a known name: {name!r}')
@@ -231,7 +279,7 @@ def canonical_action(action: dict[str, Any], version: str = 'v2') -> dict[str, A
 def render_prior_mark(action: dict[str, Any], version: str) -> list[str]:
     """Body lines of the <assistant_action> record for a mark: one v2 line, or one v1 line per span."""
     system_prompt(version)  # validates the version
-    if version in ('v2', 'v3'):
+    if version in ('v2', 'v3', 'v4'):
         return [format_action(normalize_mark(action))]
     return [format_action(_ordered(action, 'span', span)) for span in mark_spans(action)]
 

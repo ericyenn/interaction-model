@@ -1,7 +1,7 @@
 """Check a labels file against its round file with the pipeline's own checks.
 
-Run from backend/:  PYTHONDONTWRITEBYTECODE=1 $HOME/.im-venv/bin/python ../data/synth/check_labels.py ROUND.jsonl ROUND.labels.jsonl
-(on your Mac: uv run python ... ; both use the v3 rules)
+Run from backend/:  uv run python ../data/synth/check_labels.py ROUND.jsonl ROUND.labels.jsonl [--version v4]
+(default: the v3 rules; --version v4 adds backchannel and its checks)
 Prints FAIL/MISSING lines and a summary; exit code 1 when anything is wrong.
 """
 import json
@@ -14,9 +14,11 @@ from collections import Counter
 from app.schema import parse_action
 from app.synth.checks import check_point
 
-rnd = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+args = [a for a in sys.argv[1:] if a != '--version' and a not in ('v3', 'v4')]
+VERSION = sys.argv[sys.argv.index('--version') + 1] if '--version' in sys.argv else 'v3'
+rnd = [json.loads(l) for l in open(args[0]) if l.strip()]
 labs = {}
-for l in open(sys.argv[2]):
+for l in open(args[1]):
     if l.strip():
         r = json.loads(l)
         labs[r['point_id']] = r['action']
@@ -25,8 +27,8 @@ for r in rnd:
     a = labs.get(r['point_id'])
     if a is None:
         print('MISSING', r['point_id']); bad += 1; continue
-    act = parse_action(json.dumps(a), 'v3') if isinstance(a, dict) else parse_action(a, 'v3')
-    probs = check_point(r['stream_text'], act) if act else ['unparseable']
+    act = parse_action(json.dumps(a), VERSION) if isinstance(a, dict) else parse_action(a, VERSION)
+    probs = check_point(r['stream_text'], act, VERSION) if act else ['unparseable']
     if probs:
         print('FAIL', r['point_id'], json.dumps(a)[:150], probs); bad += 1
 extra = set(labs) - {r['point_id'] for r in rnd}

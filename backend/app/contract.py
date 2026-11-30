@@ -37,7 +37,7 @@ def whole_words(text: str) -> str:
 
 def contract_fingerprint(version: str = 'v2') -> str:
     """The app contract's fingerprint (v2, the default) or the v3 training contract's."""
-    if version not in ('v2', 'v3'):
+    if version not in ('v2', 'v3', 'v4'):
         raise ValueError(f'no contract fingerprint for prompt version {version!r}')
     payload = {
         'contract_version': CONTRACT_VERSION,
@@ -52,6 +52,9 @@ def contract_fingerprint(version: str = 'v2') -> str:
     }
     if version == 'v3':
         payload = {**payload, 'system_prompt': SYSTEM_PROMPT_V3, 'prompt_version': 'v3'}
+    if version == 'v4':
+        from .schema import SYSTEM_PROMPT_V4
+        payload = {**payload, 'system_prompt': SYSTEM_PROMPT_V4, 'prompt_version': 'v4'}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode('utf-8')).hexdigest()
 
 

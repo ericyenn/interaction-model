@@ -41,7 +41,7 @@ def transport(monkeypatch, server):
     return t
 
 
-RESPOND = 1006  # PieceTokenizer id of 'respond'
+RESPOND = 1004  # PieceTokenizer id of 'respond'
 
 
 async def decide(t, version='v3'):
@@ -67,7 +67,7 @@ async def test_missing_label_gets_floor_and_loses(monkeypatch):
 
 
 async def test_disagreement_falls_back_to_complete(monkeypatch):
-    srv = Server(body_for('skip", "source": "lookup_0", "reason": "x"}', {RESPOND: math.log(.6), 1005: math.log(.3)}),
+    srv = Server(body_for('skip", "source": "lookup_0", "reason": "x"}', {RESPOND: math.log(.6), 1003: math.log(.3)}),
                  body_for('", "source": "lookup_0", "text": "it was 1969"}', {}))
     d = await decide(transport(monkeypatch, srv))
     assert len(srv.requests) == 2 and d.action.text == 'it was 1969'

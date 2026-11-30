@@ -110,7 +110,7 @@ class Controller:
             for t in s['tools']:
                 if t['state']=='pending':
                     t.update(state='failed',reason='Search interrupted by server restart; not retried')
-                    if self.prompt_version!='v3':
+                    if self.prompt_version not in ('v3','v4'):
                         self._tool_result(lookup_alias(s['tools'],t['id']),t['reason'],'lookup_failed')
             self.state['status']='Restored · paused'
         else:
@@ -134,7 +134,7 @@ class Controller:
         transport=getattr(self.policy,'transport',None)
         if self.closed or self.warmer is not None or transport is None or not hasattr(transport,'prepare'):
             return
-        if self.prompt_version=='v3' and self.search is None and self.state['source']=='tinker':
+        if self.prompt_version in ('v3','v4') and self.search is None and self.state['source']=='tinker':
             from .agent import AnswerAgent
             self.search=AnswerAgent(self.store)  # warmed too, so the first lookup skips the cold start
         clients=[transport]+([self.search] if hasattr(self.search,'prepare') else [])
@@ -246,7 +246,7 @@ class Controller:
         """One more decision on the unchanged stream, whose only difference is the prior action
         just recorded: v2 prompts only, live mode only, at most FOLLOWUP_CAP in a row (the count
         resets on a new snapshot, a tool result or a restore)."""
-        if self.prompt_version not in ('v2','v3') or self.followups_left<=0 or self.closed or self.state['snapshot']['mode']!='live':
+        if self.prompt_version not in ('v2','v3','v4') or self.followups_left<=0 or self.closed or self.state['snapshot']['mode']!='live':
             return
         self.followups_left-=1
         self.schedule()
@@ -303,7 +303,7 @@ class Controller:
         restarts=self.stream.restarts
         appended=self._observe(now)
         cleared=self.stream.restarts>restarts and not self.stream.text.strip()
-        if old_text!=s['text'] and self.prompt_version!='v3':  # v3: the model decides when to skip
+        if old_text!=s['text'] and self.prompt_version not in ('v3','v4'):  # v3: the model decides when to skip
             for tool in s['tools']:
                 if tool['state'] in ('pending','ready') and tool['context_text'] and tool['context_text'] not in s['text']:
                     tool.update(state='skipped',reason='Original unresolved context was removed')
@@ -411,7 +411,7 @@ class Controller:
             self.state['status']=decision.reason or 'Decision unavailable'
         elif (snapshot.generation,snapshot.prompt_version)!=(s['generation'],s['prompt_version']) or (
                 snapshot.revision!=s['revision'] and decision.action.kind!='mark' and not (
-                    self.prompt_version=='v3' and decision.action.kind in ('delegate','skip','respond'))):
+                    self.prompt_version in ('v3','v4') and decision.action.kind in ('delegate','skip','respond','backchannel'))):
             # v3 delegate/skip/respond still hold when the writer kept typing during the decision
             # (decisions take seconds; the model can skip a delegate the new text makes moot)
             recorded.update(outcome='blocked',reason='State changed while the model was working')
@@ -502,8 +502,16 @@ class Controller:
         elif action.kind=='integrate' and action.destination=='document':
             # The one-box policies never edit the document; the editor-side code stays for replay.
             raise ValueError('Document edits are not available')
-        elif self.prompt_version=='v3' and action.kind in ('delegate','skip','respond'):
+        elif self.prompt_version in ('v3','v4') and action.kind in ('delegate','skip','respond'):
             self._execute_v3(action,recorded)
+        elif action.kind=='backchannel':
+            # v4 reaction: shown at once, even mid-typing (the model holds when the moment is still building);
+            # no follow-up decision (the next one comes from new text)
+            card=dict(id=uid(),kind='backchannel',text=action.text,emotion=action.emotion,level=action.level,source=None)
+            self.state['cards'].append(card)
+            self._record_dict({'action':'backchannel','emotion':action.emotion,'level':action.level,'text':action.text})
+            self.publish('card',card)
+            recorded.update(outcome='executed',reason='Reacted')
         elif action.kind=='delegate':
             normalized=' '.join(action.query.lower().split())
             if any(t['state']=='pending' or ' '.join(t['query'].lower().split())==normalized for t in s['tools']):
@@ -597,7 +605,7 @@ class Controller:
             if not action.text.strip():
                 raise ValueError('Reply text is empty')
             # No typing hold: the model interrupts only when the text contradicts the result.
-            card=dict(id=uid(),text=action.text,source=None,query=tool['query'])
+            card=dict(id=uid(),text=action.text,source=None,query=tool['query'],kind='reply')
             self.state['cards'].append(card)
             tool['state']='surfaced'
             self._record_dict({'action':'respond','source':alias,'text':action.text})
@@ -608,7 +616,7 @@ class Controller:
 
     async def lookup(self,tool):
         try:
-            if self.search is None and self.prompt_version=='v3' and self.state['source']=='tinker':
+            if self.search is None and self.prompt_version in ('v3','v4') and self.state['source']=='tinker':
                 from .agent import AnswerAgent
                 self.search=AnswerAgent(self.store)
             elif self.search is None:
@@ -623,7 +631,7 @@ class Controller:
         if current is None or current['state']!='pending':
             return  # skipped (or gone) while it ran: the result is dropped
         s=self.state['snapshot']
-        if self.prompt_version=='v3':
+        if self.prompt_version in ('v3','v4'):
             current.update(result.model_dump())
             if current['state']=='ready' and not current['answer']:  # a search-style result: its top excerpt
                 current['answer']=current['sources'][0]['excerpt'] if current['sources'] else ''

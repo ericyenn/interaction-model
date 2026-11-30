@@ -49,11 +49,11 @@ def prompt_version_from_env():
 def create_app(db_path=None):
     PROMPT_VERSION=prompt_version_from_env()
     # A v2 checkpoint needs TINKER_PROMPT_VERSION=v2; follow-up decisions run on v2 prompts only.
-    print(f"prompt version {PROMPT_VERSION}; follow-ups {'on' if PROMPT_VERSION in ('v2','v3') else 'off'}",flush=True)
+    print(f"prompt version {PROMPT_VERSION}; follow-ups {'on' if PROMPT_VERSION in ('v2','v3','v4') else 'off'}",flush=True)
     from .modal_transport import inference_backend
     if inference_backend()=='modal':  # the Tinker default prints nothing extra
         print(f"inference: modal {os.getenv('MODAL_URL','').split('//')[-1].split('/')[0]}",flush=True)
-    if PROMPT_VERSION=='v3':
+    if PROMPT_VERSION in ('v3','v4'):
         from .agent import answer_model
         print(f'answers: {answer_model()} (delegates go to the answer agent, not Brave)',flush=True)
     store=Store(db_path or os.getenv('INTERACTION_DB',str(ROOT/'data/playground.sqlite')))

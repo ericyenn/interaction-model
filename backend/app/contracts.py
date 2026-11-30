@@ -3,8 +3,10 @@ from typing import Literal
 from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
 
-ACTIONS = ('idle', 'mark', 'delegate', 'integrate', 'skip', 'respond')
-ActionName = Literal['idle', 'mark', 'delegate', 'integrate', 'skip', 'respond']
+ACTIONS = ('idle', 'mark', 'delegate', 'skip', 'respond', 'backchannel')  # the names the trained model is scored on (v4)
+# integrate stays a valid kind only for the fixture demo and recorded sessions; it is no longer scored
+ActionName = Literal['idle', 'mark', 'delegate', 'integrate', 'skip', 'respond', 'backchannel']
+EMOTIONS = ('joy', 'sadness', 'anger', 'disgust', 'fear', 'surprise')
 
 
 def uid() -> str:
@@ -100,6 +102,8 @@ class Action(Model):
     source_id: str = ''
     text: str = Field(default='', max_length=2000)
     reason: str = ''
+    emotion: str = ''
+    level: int | None = None
 
     @model_validator(mode='after')
     def check_action(self):
@@ -112,6 +116,8 @@ class Action(Model):
             raise ValueError('Lookup requires a bounded query')
         if self.kind == 'respond' and not self.text.strip():
             raise ValueError('Response must contain text')
+        if self.kind == 'backchannel' and (self.emotion not in EMOTIONS or self.level not in (2, 3) or not self.text.strip()):
+            raise ValueError('A reaction needs an emotion, a level of 2 or 3 and text')
         if self.kind in ('skip', 'integrate') and (self.kind == 'skip' or self.destination == 'card') and not self.lookup_id:
             raise ValueError('Tool action requires lookup_id')
         return self
@@ -174,6 +180,9 @@ class Card(Model):
     text: str = Field(max_length=2000)
     source: Source | None = None
     query: str = ''  # v3 reply: the lookup task it answers
+    kind: str = ''  # 'reply' or 'backchannel' (v4: one utterance type, so a single live voice is a UI change later)
+    emotion: str = ''
+    level: int | None = None
 
 
 class SessionRecord(Model):

@@ -15,7 +15,7 @@ const SETTLED=new Set(['Paused','Following your writing'])
 function statusLine(s:Session){
  const d=s.decisions.at(-1),a=d?.action
  if(s.busy||!SETTLED.has(s.status)||d?.outcome!=='executed'||!a)return s.status
- const did={mark:`marked “${a.quote}”`,delegate:`looking up “${a.query}”`,integrate:'held a fact',respond:'replied',skip:'dropped a lookup',idle:''}[a.kind]
+ const did={mark:`marked “${a.quote}”`,delegate:`looking up “${a.query}”`,integrate:'held a fact',respond:'replied',skip:'dropped a lookup',backchannel:'reacted',idle:''}[a.kind]
  return did?`${s.status} · ${did}`:s.status
 }
 
@@ -118,8 +118,8 @@ export default function App(){
     </div>
     <p className="status" role="status">{session?statusLine(session):(error?'':'Connecting…')}</p>
     {error&&<p className="error" role="alert">{error} <button type="button" onClick={()=>setError('')}>Dismiss</button></p>}
-    {(session?.cards??[]).slice(-3).map(card=><article key={card.id} className="card">
-     <p className="card-label">{card.source?'Held fact':card.query?'Reply':'Response'}</p>
+    {(session?.cards??[]).slice(-3).map(card=><article key={card.id} className={card.kind==='backchannel'?'card reaction':'card'}>
+     <p className="card-label">{card.kind==='backchannel'?`${card.emotion} · ${card.level}`:card.source?'Held fact':card.query?'Reply':'Response'}</p>
      <p className="card-text">{card.text}</p>
      {card.query&&<p className="card-query">re: {card.query}</p>}
      {card.source&&<a href={card.source.url} target="_blank" rel="noreferrer">{card.source.title}</a>}

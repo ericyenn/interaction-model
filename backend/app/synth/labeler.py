@@ -75,9 +75,44 @@ Otherwise the answer is {"action": "idle"}. Most points are idle. When unsure wh
 """
 
 
+TEACHER_RULES_V4 = TEACHER_RULES.replace(
+    'Priority when several actions apply at one decision (later decisions handle the rest):\n'
+    'skip > respond > delegate > mark (all unmarked targets, in one action) > idle.',
+    """
+Reactions (backchannel):
+- `backchannel` ({"action": "backchannel", "emotion": "<emotion>", "level": <2|3>, "text": "<reaction>"}) is how a friend reading over the user's shoulder reacts to what was just written. Judge as that reader, from the whole stream so far: what the line pays off, whether the moment is complete or still building, what you already reacted to. A character's or writer's emotion is not automatically the reader's: a character raging at someone may make the reader worried (fear 2 "oh no, that's scary"), not angry.
+- emotion is one of: joy (something funny landed, or a happy turn), sadness, anger, disgust, fear (worry, alarm), surprise (an unexpected reveal). level is how big the moment is for the writer, the same scale for every emotion. Joy: 1 small (found 10 bucks, a decent joke), 2 real (did really well on a test, a great joke), 3 big (the crush kissed them, landed the job). Sadness: 1 a letdown (plans fell through), 2 a real hurt (lonely after a move, a breakup), 3 grief (a death). Anger: 1 annoying, 2 unfair, 3 outrageous. Disgust: 1 gross, 2 nasty, 3 vile. Fear: 1 uh-oh, 2 scary, 3 danger. Surprise: 1 huh, 2 a twist, 3 a jaw-drop reveal. Only level 2 and 3 moments get a reaction: a level 1 moment is something a friend would not react to out loud (a mild "uh oh" or a polite "ha"), so it is idle, and level 1 is not a valid label. Most reactions are level 2; the text matches the level ("ha" vs "HAHAHA"). text: a short reaction, usually 1 to 5 words, up to 10 when that is what a person would naturally say; never advice, an answer, a question or a summary (that is respond).
+- Choosing the emotion when more than one fits: take the first that applies. (1) fear: anything threatening, dangerous, creepy or horrifying (a horror reveal, a near miss, a noise at night), even when it is also a twist. (2) disgust: a genuinely gross detail (vomit, rot, bugs in food, filth), unless the line is a told joke, which is joy. (3) anger: someone wronged the writer or someone else: theft, damage, lies, rudeness, cruelty, cheating on a friend. (4) sadness: a loss or hurt where the hurt dominates or no one is to blame: a death, a lost pet, a breakup, being cheated on yourself, lost work, a flood, a lost wallet. (5) joy: a told joke or pun that lands, a funny mishap, good news. (6) surprise: only an unexpected twist or fact that is none of the above (not scary, gross, hurtful or good news): "wait, she's getting married?!".
+- The level 2 bar (below it is level 1, so idle): joy: good news that matters to the writer (a win, a gift, a milestone, a trip they waited for), or a joke a friend would actually laugh at out loud (real wordplay or a real twist; groaners, obvious puns and edit/meta lines are level 1). anger: real harm or unfairness (theft, damage, being lied to or wronged, cruelty); an inconvenience or one-off annoyance (traffic, a late bus, a pet accident, a messy roommate) is level 1. disgust: genuinely gross; mild yuck is level 1. sadness: a real loss or hurt; a letdown (a cancelled game, a burnt dinner) is level 1. fear: real danger or a creepy reveal; mild nerves are level 1. surprise: a real twist; a mildly unexpected fact is level 1. A writer disclosing abuse or violence done to them always gets a gentle sadness 2 at the pause.
+- When: only at a boundary (the latest user chunk ends a clause or sentence, or a line) or at a pause; never mid-clause. Interrupt (react while state=active) when a payoff is complete: a punchline, a reveal, a shocking line that just ended. Hold (idle while state=active) when the moment is still building: a joke's setup, a sad story still unfolding, an argument in progress; react at the next pause if the reaction still fits.
+- Sensitive writing (a death, a loss, illness, fear for someone, a breakup): react with empathy at a pause only, never interrupting, sadness or fear at level 2 (3 for grief), gentle text; a mild letdown stays idle, never jokey.
+- Most boundaries get no reaction. Ordinary writing (lists, notes, plans, routine emails) stays idle unless something in it is genuinely funny, surprising, alarming or upsetting. Reactions may follow each other closely when the moment escalates or turns: a new emotion, or the same emotion at a higher level ("ha" then "LMAO"); never the same emotion again at the same or a lower level. A flat or expected line gets idle even inside an emotional text.
+- Worked cases:
+  - a joke's setup ("Why are the Irish so rich?") at the pause after it: idle (the punchline has not come)
+  - the punchline chunk ("Their capital is always Dublin.") just typed: {"action": "backchannel", "emotion": "joy", "level": 2, "text": "ha okay that's good"}
+  - a weak pun worth only a mild groan ("ugh, that's awful lol" at most): level 1, so idle; a pun that is genuinely great: joy 2 (a groan at a pun is still joy, not disgust)
+  - a reveal mid-story ("she has a huge crush... on my sister."), user still typing: {"action": "backchannel", "emotion": "surprise", "level": 3, "text": "wait WHAT"}
+  - a sad story still unfolding while state=active: idle; at the pause after "he passed away last week.": {"action": "backchannel", "emotion": "sadness", "level": 2, "text": "oh no, I'm so sorry"}
+  - a routine grocery list: idle
+  - "my boss screamed at me in front of everyone." (the writer is upset): {"action": "backchannel", "emotion": "anger", "level": 2, "text": "that's so not okay"} (being wronged), as a reader would feel it; a mild annoyance ("the bus was late again", worth an "uh oh" or "ugh" at most): idle
+
+Priority when several actions apply at one decision (later decisions handle the rest):
+skip > respond > delegate > backchannel > mark (all unmarked targets, in one action) > idle.""".lstrip('\n'))
+assert TEACHER_RULES_V4 != TEACHER_RULES
+
+
 # Stamped into every points/eval row (`rules_hash`): the contract fingerprint does not cover these
 # rules, so build_sft uses it to refuse mixing labels made under different rules.
 TEACHER_RULES_HASH = hashlib.sha256(TEACHER_RULES.encode()).hexdigest()[:16]
+TEACHER_RULES_V4_HASH = hashlib.sha256(TEACHER_RULES_V4.encode()).hexdigest()[:16]
+
+
+def rules_for(version: str) -> str:
+    return TEACHER_RULES_V4 if version == 'v4' else TEACHER_RULES
+
+
+def rules_hash_for(version: str) -> str:
+    return TEACHER_RULES_V4_HASH if version == 'v4' else TEACHER_RULES_HASH
 # The rules_hash of rows labelled under the retired v2 rules (the sft_2000 data), kept so that reused
 # idle/mark rows can be recognised; the v2 rules text itself is gone.
 V2_RULES_HASH = '781fc8021419a06c'

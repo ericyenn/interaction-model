@@ -166,6 +166,10 @@ def _v3_action(parsed: dict[str, Any], tools: list[dict]) -> Action:
     return Action(kind='respond', lookup_id=tool['id'], text=str(parsed['text']))
 
 
+def _backchannel(parsed: dict[str, Any]) -> Action:
+    return Action(kind='backchannel', emotion=parsed['emotion'], level=parsed['level'], text=parsed['text'])
+
+
 def to_actions(parsed: dict[str, Any], text: str, marks: list[dict], tools: list[dict],
                version: str = 'v2') -> tuple[list[Action], list[str]]:
     """The Actions of a parsed model action and the reasons for dropped mark spans.
@@ -176,7 +180,9 @@ def to_actions(parsed: dict[str, Any], text: str, marks: list[dict], tools: list
     try:
         if parsed.get('action') == 'mark':
             return _mark_actions(parsed, text, marks, keep_marked=True)
-        if version == 'v3':
+        if version == 'v4' and parsed.get('action') == 'backchannel':
+            return [_backchannel(parsed)], []
+        if version in ('v3', 'v4'):
             if parsed.get('action') in ('delegate', 'skip', 'respond'):
                 return [_v3_action(parsed, tools)], []
             return [_to_action(parsed, text, marks, tools)], []

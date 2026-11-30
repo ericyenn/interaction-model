@@ -10,8 +10,7 @@ from __future__ import annotations
 import json
 import re
 
-from ..schema import (ACTIONS_V3, CANONICAL_FIELDS_V3, MAX_SPANS, PREDICT_MARKER, REQUIRED_KEYS_V3,
-                      assign_occurrences, mark_spans)
+from ..schema import (ACTIONS_V3, ACTIONS_V4, CANONICAL_FIELDS_V3, CANONICAL_FIELDS_V4, EMOTIONS, MAX_BACKCHANNEL_WORDS, MAX_SPANS, PREDICT_MARKER, REQUIRED_KEYS_V3, REQUIRED_KEYS_V4, assign_occurrences, mark_spans, valid_backchannel)
 
 MIN_QUERY_WORDS = 3  # a lookup query must stand on its own (a later small-model backend reads it as a question)
 MAX_REPLY_CHARS = 300  # a respond's reply text
@@ -67,24 +66,76 @@ def _nonempty_str(v: object) -> bool:
     return isinstance(v, str) and bool(v.strip())
 
 
-def check_point(stream_text: str, action: dict) -> list[str]:
-    """Problems with `action` as the label for `stream_text`; an empty list means it is valid."""
+_USER_EVENT = re.compile(r'<stream_event index=(?P<index>\d+) t\+\d+ms source=user state=(?P<state>\w+) revised=\w+>\n'
+                         r'(?P<text>.*?)\n</stream_event>', re.DOTALL)
+_PRIOR_LINE = re.compile(r'<assistant_action after=(?P<after>\d+)>(?P<action>.*?)</assistant_action>', re.DOTALL)
+_BOUNDARY_END = re.compile(r'[.!?;:\u2026]["\'\u201d\u2019)\]]*$')
+
+
+def at_boundary(stream_text: str) -> bool:
+    """The latest user event ends a clause, sentence or line, or is a pause (v4: where a reaction may land)."""
+    users = list(_USER_EVENT.finditer(_before_current_text(stream_text)))
+    if not users:
+        return False
+    last = users[-1]
+    if last.group('state') == 'paused':
+        return True
+    raw = last.group('text')
+    current = current_text_of(stream_text)
+    return bool(_BOUNDARY_END.search(raw.rstrip())) or current.endswith('\n') or raw.endswith('\n')
+
+
+def _last_backchannel(stream_text: str) -> tuple[int, dict] | None:
+    found = None
+    for m in _PRIOR_LINE.finditer(_before_current_text(stream_text)):
+        try:
+            a = json.loads(m.group('action'))
+        except json.JSONDecodeError:
+            continue
+        if a.get('action') == 'backchannel':
+            found = (int(m.group('after')), a)
+    return found
+
+
+def _check_backchannel(action: dict, stream_text: str) -> list[str]:
+    if not valid_backchannel(action):
+        return [f'backchannel needs emotion in {", ".join(EMOTIONS)}, an integer level 2 or 3 (level 1 moments are idle), and a text of 1 to '
+                f'{MAX_BACKCHANNEL_WORDS} words']
+    problems = []
+    if not at_boundary(stream_text):
+        problems.append('backchannel only at a boundary (the latest chunk ends a clause or sentence) or a pause; '
+                        'this point is mid-clause: idle')
+    last = _last_backchannel(stream_text)
+    if last is not None:
+        after, prev = last
+        if prev.get('emotion') == action.get('emotion') and not (isinstance(prev.get('level'), int)
+                                                                 and action['level'] > prev['level']):
+            problems.append('repeat: same emotion as the last reaction without a higher level')
+    return problems
+
+
+def check_point(stream_text: str, action: dict, version: str = 'v3') -> list[str]:
+    """Problems with `action` as the label for `stream_text` (v3 or v4 rules); an empty list means it is valid."""
     if not isinstance(action, dict):
         return ['action is not an object']
     kind = action.get('action')
-    if kind not in ACTIONS_V3:
+    names, required, fields = ((ACTIONS_V4, REQUIRED_KEYS_V4, CANONICAL_FIELDS_V4) if version == 'v4'
+                               else (ACTIONS_V3, REQUIRED_KEYS_V3, CANONICAL_FIELDS_V3))
+    if kind not in names:
         return [f'unknown action {kind!r}']
-    missing = [k for k in REQUIRED_KEYS_V3[kind] if k not in action]
+    missing = [k for k in required[kind] if k not in action]
     if missing:
         return [f'{kind} is missing keys: {", ".join(missing)}']
     events, prior = _parse(_before_current_text(stream_text))
     text = current_text_of(stream_text)
     problems: list[str] = []
-    allowed = set(CANONICAL_FIELDS_V3[kind]) | ({'span'} if kind == 'mark' else set())  # legacy single span
+    allowed = set(fields[kind]) | ({'span'} if kind == 'mark' else set())  # legacy single span
     extras = sorted(set(action) - allowed)
     if extras:
         problems.append(f'{kind} has extra keys: {", ".join(extras)} (remove them)')
-    if kind == 'mark':
+    if kind == 'backchannel':
+        problems += _check_backchannel(action, stream_text)
+    elif kind == 'mark':
         problems += _check_mark(action, text, prior)
     elif kind == 'delegate':
         task = action.get('task')

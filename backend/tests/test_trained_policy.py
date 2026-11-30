@@ -95,14 +95,6 @@ async def test_unmappable_action_is_a_failed_decision():
     assert 'does not occur' in decision.reason
 
 
-async def test_integrate_uses_snapshot_tools():
-    tool = Tool(id='lookup_0', query='q', state='ready',
-                sources=[{'id': 's1', 'title': 't', 'url': 'https://example.com', 'excerpt': 'e'}])
-    transport = FakeTransport('{"action": "integrate", "text": "It opened in 1932.", "source": "lookup_0"}', winner='integrate')
-    decision = await decide(transport, tools=[tool])
-    assert (decision.action.kind, decision.action.lookup_id, decision.action.source_id) == ('integrate', 'lookup_0', 's1')
-
-
 @pytest.mark.parametrize('exc', [RuntimeError('401 for key tml-secret-123'), ValueError('bad key tml-secret')])
 async def test_error_message_never_contains_the_key(exc, monkeypatch):
     monkeypatch.setenv('TINKER_API_KEY', 'tml-secret-123')
@@ -117,7 +109,7 @@ async def test_error_message_never_contains_the_key(exc, monkeypatch):
 class PieceTokenizer:
     """Whole action names (and `int` + `egrate`) are single tokens; everything else is one per char."""
 
-    PIECES = ['idle', 'mark', 'delegate', 'int', 'egrate', 'skip', 'respond']
+    PIECES = ['idle', 'mark', 'delegate', 'skip', 'respond', 'back', 'channel']  # backchannel = two pieces
     STOP = 9999
 
     def encode(self, text, add_special_tokens=False):
@@ -174,20 +166,20 @@ async def test_score_names_scores_first_name_tokens_in_action_order():
     prefix = transport.prefix('hello')
     assert prefix[-len(PREFILL):] == transport.tokenizer.encode(PREFILL)
     assert await transport.score_names(prefix) == logprobs('idle')
-    assert transport.seen == (prefix, [1000, 1001, 1002, 1003, 1005, 1006])
+    assert transport.seen == (prefix, [1000, 1001, 1002, 1003, 1004, 1005])
 
 
 async def test_complete_prefills_every_name_token_and_stops_at_end_token():
     class Completing(TrainedTransport):
         async def request(self, tokens, max_tokens, **kwargs):
             self.sent = tokens
-            body = self.tokenizer.encode('", "text": "x", "source": "lookup_0"}')
+            body = self.tokenizer.encode('", "emotion": "joy", "level": 2, "text": "ha"}')
             return SimpleNamespace(sequences=[SimpleNamespace(tokens=body + [PieceTokenizer.STOP, 65], stop_reason='stop')])
     transport = ready_transport(Completing)
     prefix = transport.prefix('hello')
-    text = await transport.complete(prefix, 'integrate')
-    assert transport.sent == prefix + [1003, 1004]
-    assert text == '{"action": "integrate", "text": "x", "source": "lookup_0"}'
+    text = await transport.complete(prefix, 'backchannel')
+    assert transport.sent == prefix + [1005, 1006]
+    assert text == '{"action": "backchannel", "emotion": "joy", "level": 2, "text": "ha"}'
 
 
 async def test_truncated_completion_raises():

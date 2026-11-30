@@ -282,7 +282,7 @@ class TrainedPolicy:
             else:
                 prefix = self.transport.prefix(stream_text)
             sample = None
-            if self.prompt_version == 'v3' and hasattr(self.transport, 'generate'):
+            if self.prompt_version in ('v3', 'v4') and hasattr(self.transport, 'generate'):
                 # One greedy sample of the whole action runs alongside the scoring call; when it starts
                 # with the scored winner it is the completion, so a decision costs one round trip, not two.
                 raw_scores, generated = await asyncio.gather(self.transport.score_names(prefix),
@@ -295,7 +295,9 @@ class TrainedPolicy:
                 raw_scores = await self.transport.score_names(prefix)
             decision.scores = normalize_scores(raw_scores)
             # v3 has no integrate: the argmax is over its own five names
-            name = max(actions_for(self.prompt_version), key=lambda a: decision.scores.probabilities[a])
+            # each version picks among its own names that are scored (v4's six; v1/v2 lose integrate)
+            names = [a for a in actions_for(self.prompt_version) if a in decision.scores.probabilities]
+            name = max(names, key=lambda a: decision.scores.probabilities[a])
             decision.selected_action = name
             tools = [tool.model_dump() for tool in snapshot.tools]
             if name == 'idle':
@@ -324,4 +326,4 @@ class TrainedPolicy:
 
     def _parse(self, text: str, tools: list[dict]) -> dict | None:
         parsed = parse_action(text, self.prompt_version)
-        return repair_v3(parsed, text, tools) if self.prompt_version == 'v3' else parsed
+        return repair_v3(parsed, text, tools) if self.prompt_version in ('v3', 'v4') else parsed

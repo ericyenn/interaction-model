@@ -27,6 +27,8 @@ test-results/
 !/data/synth/*.md
 !/data/synth/v3/*.py
 !/data/synth/v3/*.sh
+!/data/synth/v4/*.py
+!/data/synth/v4/*.sh
 # The backend's local session database (INTERACTION_DB=data/playground.sqlite resolves under backend/)
 backend/data/
 /runs/
