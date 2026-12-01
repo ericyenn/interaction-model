@@ -29,7 +29,7 @@ export default function App(){
  const [resetKey,setResetKey]=useState(0)
  const [stepping,setStepping]=useState(false)
  const queue=useRef<Promise<unknown>>(Promise.resolve())
- // The writer's edits are sampled on Rajan's clock (sampler.ts), one sampler per session.
+ // The writer's edits are sampled on the typing clock (sampler.ts), one sampler per session.
  const sampler=useRef<Sampler|null>(null)
  const mounted=useRef(false)
 
@@ -99,6 +99,8 @@ export default function App(){
 
  const connected=!!session
  const busy=!!session?.busy||stepping
+ // The model says one thing at a time: its newest statement replaces the one before.
+ const said=session?.cards.at(-1)
  return <div className="page">
   <h1 className="visually-hidden">Interaction lab</h1>
   <div className="controls" role="group" aria-label="Model controls">
@@ -112,18 +114,20 @@ export default function App(){
   </div>
   <main className="workspace">
    <div className="writing">
+    <section className="model-says" aria-label="Model" aria-live="polite">
+     {said&&<article key={said.id} className={said.kind==='backchannel'?'card reaction':'card'}>
+      <p className="card-label">{said.kind==='backchannel'?`${said.emotion} · ${said.level}`:said.source?'Held fact':said.query?'Reply':'Response'}</p>
+      <p className="card-text">{said.text}</p>
+      {said.query&&<p className="card-query">re: {said.query}</p>}
+      {said.source&&<a href={said.source.url} target="_blank" rel="noreferrer">{said.source.title}</a>}
+     </article>}
+    </section>
     <div className="box">
      {!local.text&&<p className="placeholder" aria-hidden="true">Write, or give an instruction.</p>}
      <DocumentEditor key={resetKey} {...local} initial_marks={session?.snapshot.marks??[]} effects={session?.effects??[]} onChange={onChange} onAck={ack}/>
     </div>
     <p className="status" role="status">{session?statusLine(session):(error?'':'Connecting…')}</p>
     {error&&<p className="error" role="alert">{error} <button type="button" onClick={()=>setError('')}>Dismiss</button></p>}
-    {(session?.cards??[]).slice(-3).map(card=><article key={card.id} className={card.kind==='backchannel'?'card reaction':'card'}>
-     <p className="card-label">{card.kind==='backchannel'?`${card.emotion} · ${card.level}`:card.source?'Held fact':card.query?'Reply':'Response'}</p>
-     <p className="card-text">{card.text}</p>
-     {card.query&&<p className="card-query">re: {card.query}</p>}
-     {card.source&&<a href={card.source.url} target="_blank" rel="noreferrer">{card.source.title}</a>}
-    </article>)}
    </div>
    <ActionPanel decision={session?.decisions.at(-1)}/>
   </main>

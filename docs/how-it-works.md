@@ -6,7 +6,7 @@ disagree, the code wins. The key files are named in each section.
 ## 1. The idea
 
 A writing assistant usually waits for you to ask, then answers. An *interaction model* instead watches the text
-as you type and makes one small decision at every moment: *do nothing*, or *act now*. Following Rajan's design,
+as you type and makes one small decision at every moment: *do nothing*, or *act now*. By design,
 the model is split in two:
 
 - The **interaction model** (our fine-tuned Qwen) only decides **when** to act and **what kind** of action. It

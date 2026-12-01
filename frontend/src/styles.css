@@ -56,10 +56,10 @@ a{color:inherit;text-underline-offset:3px;text-decoration-thickness:1px}
 .box{position:relative;border:1px solid var(--line);transition:border-color .15s}
 .box:focus-within{border-color:var(--muted)}
 .placeholder{position:absolute;top:24px;left:28px;right:28px;color:var(--muted);font-size:18px;line-height:1.65;pointer-events:none}
-.document-editor .cm-editor{min-height:62vh;background:transparent;color:var(--text)}
+.document-editor .cm-editor{min-height:52vh;background:transparent;color:var(--text)}
 .document-editor .cm-editor.cm-focused{outline:none}
 .document-editor .cm-scroller{font-family:inherit;overflow-x:hidden;line-height:1.65}
-.document-editor .cm-content{font-size:18px;padding:24px 28px 48px;min-height:62vh;caret-color:var(--text)}
+.document-editor .cm-content{font-size:18px;padding:24px 28px 48px;min-height:52vh;caret-color:var(--text)}
 .document-editor .cm-line{padding:0}
 .document-editor .cm-cursor{border-left-color:var(--text)}
 .document-editor .cm-selectionBackground,.document-editor .cm-focused .cm-selectionBackground{background:var(--selection)!important}
@@ -70,7 +70,11 @@ a{color:inherit;text-underline-offset:3px;text-decoration-thickness:1px}
 .error{margin-top:4px;font-size:13px;color:var(--text)}
 .error button{background:none;border:0;padding:0 0 0 6px;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 
-.card{margin-top:32px;padding-left:16px;border-left:1px solid var(--line);max-width:60ch}
+.card{padding-left:16px;border-left:1px solid var(--line);max-width:60ch}
+/* What the model is saying now: one statement, above the typing box, replaced by the next. */
+.model-says{min-height:6.5em;margin-bottom:16px;padding:14px 18px;border:1px solid var(--line);display:flex;align-items:center}
+.model-says .card{animation:said .2s ease}
+@keyframes said{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:none}}
 .card-label{font-size:13px;color:var(--muted)}
 .card-text{margin-top:4px;font-size:16px;line-height:1.6}
 .card a{display:inline-block;margin-top:6px;font-size:13px;color:var(--muted)}

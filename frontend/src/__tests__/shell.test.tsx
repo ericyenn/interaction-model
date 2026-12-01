@@ -70,6 +70,25 @@ test('a v4 reaction card shows its emotion, level and text',async()=>{
  expect(screen.getByText('surprise · 3')).toBeVisible()
 })
 
+test('the model says one thing at a time, in a box above the typing box',async()=>{
+ const said={...session,cards:[{id:'a',text:'first thing',source:null,query:'q1'},{id:'b',kind:'backchannel' as const,emotion:'joy',level:2,text:'ha nice',source:null},{id:'c',text:'latest thing',source:null,query:'q2'}]}
+ fetchMock.mockImplementation(async()=>new Response(JSON.stringify(said),{status:200}))
+ render(<App/>)
+ const box=await screen.findByRole('region',{name:'Model'})
+ await waitFor(()=>expect(within(box).getByText('latest thing')).toBeVisible())
+ expect(screen.queryByText('first thing')).not.toBeInTheDocument()
+ expect(screen.queryByText('ha nice')).not.toBeInTheDocument()
+ const editor=screen.getByRole('textbox',{name:'Document'})
+ expect(box.compareDocumentPosition(editor)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+})
+
+test('the model box is empty until the model says something',async()=>{
+ fetchMock.mockImplementation(async()=>new Response(JSON.stringify({...session,cards:[]}),{status:200}))
+ render(<App/>)
+ const box=await screen.findByRole('region',{name:'Model'})
+ expect(box).toHaveTextContent('')
+})
+
 test('the status line names what the latest executed decision did',async()=>{
  const marked={...decision('m',.842),action:{kind:'mark',quote:'basically',start:10,end:19} as Decision['action']}
  fetchMock.mockImplementation(async()=>new Response(JSON.stringify({...session,decisions:[marked]}),{status:200}))
@@ -77,7 +96,7 @@ test('the status line names what the latest executed decision did',async()=>{
  await waitFor(()=>expect(screen.getByRole('status')).toHaveTextContent('Paused · marked “basically”'))
 })
 
-// The page samples the text on Rajan's clock (sampler.ts): 350 ms, every 650 ms, pause at 1.8 s.
+// The page samples the text on the typing clock (sampler.ts): 350 ms, every 650 ms, pause at 1.8 s.
 const events=()=>fetchMock.mock.calls.filter(([url])=>String(url).endsWith('/sessions/s1/events')).map(([,init])=>JSON.parse((init as RequestInit).body as string))
 const editor=()=>EditorView.findFromDOM(screen.getByRole('textbox',{name:'Document'}))!
 const type=(insert:string)=>act(()=>{const v=editor();v.dispatch({changes:{from:v.state.doc.length,insert}})})

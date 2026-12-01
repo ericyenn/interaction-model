@@ -1,4 +1,4 @@
-// Rajan's sampling clock, mirrored from backend/app/contract.py (keep the two in step).
+// The typing sampling clock, mirrored from backend/app/contract.py (keep the two in step).
 export const SAMPLE_FIRST_MS=350   // first sample after the first edit of a burst
 export const SAMPLE_TYPING_MS=650  // then one sample per tick while edits continue
 export const SAMPLE_PAUSE_MS=1800  // and one typing:false sample after the last edit
