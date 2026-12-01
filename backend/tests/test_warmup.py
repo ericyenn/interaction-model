@@ -137,3 +137,16 @@ async def test_warm_up_swallows_errors(tmp_path):
     await asyncio.wait_for(c.warmer, 1)  # finishes without raising
     assert c.state['decisions'] == []
     await c.close()
+
+
+def test_a_session_without_a_source_uses_the_trained_checkpoint(app_with_fake, monkeypatch):
+    monkeypatch.delenv('MODEL_SOURCE', raising=False)
+    with TestClient(create_app(app_with_fake)) as client:
+        assert client.post('/api/sessions', json={}).json()['source'] == 'tinker'
+
+
+def test_model_source_env_can_force_the_fixture_for_keyless_runs(app_with_fake, monkeypatch):
+    monkeypatch.setenv('MODEL_SOURCE', 'fixture')
+    with TestClient(create_app(app_with_fake)) as client:
+        assert client.post('/api/sessions', json={}).json()['source'] == 'fixture'
+        assert FakeTransport.made == []

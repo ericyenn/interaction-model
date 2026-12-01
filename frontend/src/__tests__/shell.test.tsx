@@ -31,11 +31,12 @@ test('one box: a single textbox named Document and no prompt field',async()=>{
  expect(screen.queryByRole('textbox',{name:/prompt/i})).not.toBeInTheDocument()
 })
 
-test('corner controls: Live, Pause, Step and a source switch',async()=>{
+test('corner controls: Live, Pause and Step, and no model source switch (always the trained checkpoint)',async()=>{
  await ready()
  for(const name of ['Live','Pause','Step']) expect(screen.getByRole('button',{name})).toBeInTheDocument()
- const source=screen.getByRole('combobox',{name:'Model source'})
- expect(within(source).getAllByRole('option').map(o=>[(o as HTMLOptionElement).value,o.textContent])).toEqual([['fixture','Fixture'],['tinker','Trained checkpoint']])
+ expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+ const created=fetchMock.mock.calls.find(([url,init])=>String(url).endsWith('/api/sessions')&&(init as RequestInit|undefined)?.method==='POST')
+ expect(JSON.parse(String((created![1] as RequestInit).body))).toEqual({})
 })
 
 test('none of the old header, intro, chips, inspector or footer copy remains',async()=>{
@@ -58,7 +59,7 @@ test('a v3 reply card shows the reply and the lookup it answers',async()=>{
  fetchMock.mockImplementation(async()=>new Response(JSON.stringify(replied),{status:200}))
  render(<App/>)
  await waitFor(()=>expect(screen.getByText('abbey road came out in 1969, perfect for the playlist')).toBeVisible())
- expect(screen.getByText('Reply')).toBeVisible()
+ expect(screen.getByText('Speak')).toBeVisible()
  expect(screen.getByText('re: year abbey road came out')).toBeVisible()
 })
 
@@ -93,7 +94,7 @@ test('the status line names what the latest executed decision did',async()=>{
  const marked={...decision('m',.842),action:{kind:'mark',quote:'basically',start:10,end:19} as Decision['action']}
  fetchMock.mockImplementation(async()=>new Response(JSON.stringify({...session,decisions:[marked]}),{status:200}))
  render(<App/>)
- await waitFor(()=>expect(screen.getByRole('status')).toHaveTextContent('Paused · marked “basically”'))
+ await waitFor(()=>expect(screen.getByRole('status')).toHaveTextContent('Paused · annotated “basically”'))
 })
 
 // The page samples the text on the typing clock (sampler.ts): 350 ms, every 650 ms, pause at 1.8 s.
@@ -171,32 +172,6 @@ test('undo is the writer editing: it is sampled, not posted at once, and ends wi
  expect(events()).toHaveLength(before)
  await advance(1800)
  expect(events().slice(before).map(b=>[b.text,b.typing])).toEqual([['',true],['',false]])
-}))
-
-test('switching source drops the pending samples of the old session',()=>withClock(async()=>{
- fetchMock.mockImplementation(async(url:unknown,init?:RequestInit)=>{
-  const fresh=String(url).endsWith('/api/sessions')&&init?.method!=='GET'
-  return new Response(JSON.stringify(fresh?{...session,id:'s2',snapshot:{...session.snapshot,session_id:'s2'}}:session),{status:200})
- })
- type('stale words')
- await act(async()=>{fireEvent.change(screen.getByRole('combobox',{name:'Model source'}),{target:{value:'tinker'}})})
- await advance(5000)
- const posts=fetchMock.mock.calls.map(([url])=>String(url)).filter(u=>u.endsWith('/events'))
- expect(posts).toEqual([])
- expect(fetchMock.mock.calls.some(([url])=>String(url).endsWith('/sessions/s1/mode'))).toBe(true)
-}))
-
-test('a source switch that fails mid-burst still ends the burst with a pause sample',()=>withClock(async()=>{
- fetchMock.mockImplementation(async(url:unknown,init?:RequestInit)=>{
-  if(String(url).endsWith('/api/sessions')&&init?.method!=='GET')throw new Error('server down')
-  return new Response(JSON.stringify(session),{status:200})
- })
- type('stale words')
- await act(async()=>{fireEvent.change(screen.getByRole('combobox',{name:'Model source'}),{target:{value:'tinker'}})})
- await advance(5000)
- expect(screen.getByRole('alert')).toHaveTextContent('Could not reach the local server')
- // The old session keeps its sampler; the burst the failed switch interrupted ends with typing:false.
- expect(events().at(-1)).toMatchObject({text:'stale words',typing:false})
 }))
 
 // A mark on "um" in "um hello", published by the server and picked up through the event stream.

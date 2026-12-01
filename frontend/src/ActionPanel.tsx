@@ -1,4 +1,4 @@
-import {ACTIONS,type Decision} from './contracts'
+import {ACTIONS,DISPLAY_NAME,type Decision} from './contracts'
 
 const percent=(p:number|undefined)=>typeof p==='number'&&Number.isFinite(p)?`${(p*100).toFixed(1)}%`:'—'
 const PROVENANCE={fixture:'example',tinker:'trained checkpoint'} as const
@@ -16,7 +16,7 @@ export function ActionPanel({decision}:{decision:Decision|undefined}){
    const chosen=decision?.selected_action===name
    const width=typeof p==='number'&&Number.isFinite(p)?Math.min(100,Math.max(0,p*100)):0
    return <li key={name} className={chosen?'action-row chosen':'action-row'} aria-current={chosen?'true':undefined}>
-    <span className="action-name" data-testid="action-name">{name}</span>
+    <span className="action-name" data-testid="action-name">{DISPLAY_NAME[name]}</span>
     <span className="action-percent" data-testid="action-percent">{percent(p)}</span>
     <span className="action-bar" aria-hidden="true"><span style={{width:`${width}%`}}/></span>
    </li>

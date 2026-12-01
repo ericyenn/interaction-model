@@ -11,7 +11,7 @@ const rows=()=>screen.getAllByRole('listitem')
 
 test('six rows in the training order with one-decimal percentages',()=>{
  render(<ActionPanel decision={decision()}/>)
- expect(rows().map(r=>within(r).getByTestId('action-name').textContent)).toEqual(['idle','mark','delegate','skip','respond','backchannel'])
+ expect(rows().map(r=>within(r).getByTestId('action-name').textContent)).toEqual(['idle','annotate','lookup','skip','speak','backchannel'])
  expect(rows().map(r=>within(r).getByTestId('action-percent').textContent)).toEqual(['20.0%','65.4%','5.0%','3.0%','2.6%','4.0%'])
 })
 
@@ -19,7 +19,7 @@ test('the chosen row is marked current and only that row',()=>{
  render(<ActionPanel decision={decision()}/>)
  const current=rows().filter(r=>r.getAttribute('aria-current')==='true')
  expect(current).toHaveLength(1)
- expect(current[0]).toHaveTextContent('mark')
+ expect(current[0]).toHaveTextContent('annotate')
  expect(current[0]).toHaveClass('chosen')
 })
 

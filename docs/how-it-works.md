@@ -107,7 +107,7 @@ same prompt tokens.
   model was trained.
 - **Result:** enters the stream as a tool event with just the answer sentence, and triggers a decision.
 - **Skip:** closes a lookup. If its answer arrives later, it is dropped.
-- **Respond:** needs a ready result. It shows as a **Reply** card under the box, and it is allowed while typing.
+- **Respond:** needs a ready result. It shows in the box above the editor (labeled **Speak**; the page calls respond *speak*), replacing whatever the model said before, and it is allowed while typing.
 - **Typing during a decision:** delegate, skip and respond still apply (decisions take time). A mark is re-placed
   on the current text.
 - **Follow-ups:** after a mark, or after a skip or respond while another lookup is still open, the model is asked

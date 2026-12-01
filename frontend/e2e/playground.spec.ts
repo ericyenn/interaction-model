@@ -1,6 +1,6 @@
 import {test,expect,type Page} from '@playwright/test'
 
-// Fixture mode: deterministic example decisions, no network model calls.
+// The server runs with MODEL_SOURCE=fixture (playwright.config.ts): deterministic decisions, no network model calls.
 const INSTRUCTION='underline filler words'
 const doc=(page:Page)=>page.getByRole('textbox',{name:'Document'})
 const button=(page:Page,name:string)=>page.getByRole('button',{name,exact:true})
@@ -29,7 +29,6 @@ async function expectChosen(page:Page,name:string){
 
 test.beforeEach(async({page})=>{
  await page.goto('/')
- await expect(page.getByRole('combobox',{name:'Model source'})).toHaveValue('fixture')
  await expect(button(page,'Step')).toBeEnabled()
 })
 
@@ -38,10 +37,10 @@ test('an instruction and text in one box: Step marks the filler word and shows p
  await step(page)
  await expect(marks(page)).toHaveCount(1)
  await expect(marks(page)).toHaveText('basically')
- await expectChosen(page,'mark')
- await expect(row(page,'mark').getByTestId('action-percent')).toHaveText(/^\d{1,3}\.\d%$/)
+ await expectChosen(page,'annotate')
+ await expect(row(page,'annotate').getByTestId('action-percent')).toHaveText(/^\d{1,3}\.\d%$/)
  await expect(page.getByText('example',{exact:true})).toBeVisible()
- await expect(page.getByRole('status')).toHaveText('Paused · marked “basically”')
+ await expect(page.getByRole('status')).toHaveText('Paused · annotated “basically”')
 })
 
 test('Live follows typing without Step, and Step is disabled while live',async({page})=>{
@@ -50,7 +49,7 @@ test('Live follows typing without Step, and Step is disabled while live',async({
  await expect(button(page,'Step')).toBeDisabled()
  await type(page,`${INSTRUCTION}\nThis is basically a live test.`)
  await expect(marks(page)).toHaveText('basically')
- await expectChosen(page,'mark')
+ await expectChosen(page,'annotate')
 })
 
 test('Live marks land while the writer keeps typing',async({page})=>{
@@ -89,7 +88,7 @@ test('reload restores marks',async({page})=>{
  await page.reload()
  await expect(doc(page)).toContainText('This is basically a test.')
  await expect(marks(page)).toHaveText('basically')
- await expectChosen(page,'mark')
+ await expectChosen(page,'annotate')
 })
 
 test('a quoted instruction is not followed',async({page})=>{

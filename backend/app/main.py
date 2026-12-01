@@ -19,7 +19,12 @@ load_dotenv(ROOT/'.env')
 
 
 class NewSession(BaseModel):
-    source: Literal['fixture','tinker']='fixture'
+    # The page always runs the trained checkpoint; MODEL_SOURCE=fixture forces the keyless toy policy (e2e tests).
+    source: Literal['fixture','tinker']|None=None
+
+
+def default_source() -> str:
+    return 'fixture' if os.getenv('MODEL_SOURCE','tinker')=='fixture' else 'tinker'
 
 
 class Mode(BaseModel):
@@ -85,9 +90,10 @@ def create_app(db_path=None):
 
     @app.post('/api/sessions')
     async def create(body:NewSession):
-        c=Controller(store,source=body.source,prompt_version=PROMPT_VERSION)
+        source=body.source or default_source()
+        c=Controller(store,source=source,prompt_version=PROMPT_VERSION)
         controllers[c.state['id']]=c
-        if body.source=='tinker':
+        if source=='tinker':
             c.warm()  # the trained client's cold start runs now, not in the first decision
         return c.state
 

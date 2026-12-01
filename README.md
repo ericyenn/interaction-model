@@ -7,7 +7,7 @@ moment, whether to say anything at all.*
 
 Most writing assistants wait for you to ask. You type, you stop, you press a button, and an answer appears.
 I wanted something closer to a person sitting next to you while you write: someone who mostly stays quiet,
-but looks something up when you wonder about it out loud, underlines your filler words when you ask, and
+but looks something up when you wonder about it out loud, annotates your filler words when you ask, and
 reacts ("oh no, I'm so sorry") when you write something that deserves a reaction.
 
 The hard part isn't generating text. It's **timing**. The model has to decide, many times a minute, whether
@@ -53,11 +53,14 @@ At every decision point the model outputs exactly one action, as JSON.
 | Action | Example | When |
 |---|---|---|
 | idle | `{"action": "idle"}` | almost always |
-| mark | `{"action": "mark", "kind": "filler", "spans": ["um"], "style": "highlight"}` | after an instruction like "underline filler words" |
-| delegate | `{"action": "delegate", "task": "find which ocean the Sargasso Sea is in"}` | you want something findable |
+| annotate | `{"action": "mark", "kind": "filler", "spans": ["um"], "style": "highlight"}` | after an instruction like "underline filler words" |
+| lookup | `{"action": "delegate", "task": "find which ocean the Sargasso Sea is in"}` | you want something findable |
 | skip | `{"action": "skip", "source": "lookup_0", "reason": "user answered it"}` | a lookup is no longer needed |
-| respond | `{"action": "respond", "source": "lookup_0", "text": "it's in the north atlantic"}` | a result is ready and you paused |
+| speak | `{"action": "respond", "source": "lookup_0", "text": "it's in the north atlantic"}` | a result is ready and you paused |
 | backchannel | `{"action": "backchannel", "emotion": "sadness", "level": 3, "text": "oh, I'm so sorry"}` | you wrote something that clearly deserves a reaction |
+
+Inside the JSON, three actions keep the names the model was trained with: annotate is `mark`, lookup is
+`delegate` and speak is `respond`.
 
 To pick an action, the app scores the six action names (that's the side panel in the app), then has the model
 write out the JSON for the winner. Details are in [How it works](docs/how-it-works.md).
@@ -73,8 +76,8 @@ There's no dataset of "the right moment to interrupt someone", so I made one.
    pauses, typos and revisions, calibrated against real typing traces, and sampled on the same clock as the
    browser.
 3. **Labels.** Claude labels the interesting moments, reading only the rules and the stream (never the
-   scenario). Every label is checked automatically: the right source ids, no replies while the thought is still
-   being typed, spans that actually exist.
+   scenario). Every label is checked automatically: the right source ids, no speaking while the thought is still
+   being typed, annotations that point at text that actually exists.
 
 Reactions needed the most care. A level scale anchored per emotion ("got $10" is a 1, "did really well on a
 test" a 2, "landed the job" a 3), with only levels 2 and 3 worth reacting to. When more than one emotion fits,
@@ -86,10 +89,10 @@ Each checkpoint builds on the last:
 
 | Checkpoint | What it learned |
 |---|---|
-| sft_2000 | the first version: idle, marks and lookups |
-| sft_v3b | cleaner actions, and writing its own one-sentence replies |
+| sft_2000 | the first version: idle, annotations and lookups |
+| sft_v3b | cleaner actions, and speaking in its own words (one or two sentences) |
 | sft_v4 | reactions (backchannels) |
-| **sft_v41** (current) | the same, retrained on relabeled data, with more mark examples |
+| **sft_v41** (current) | the same, retrained on relabeled data, with more annotation examples |
 
 The first reaction model, sft_v4, looked bad on paper: it agreed with the labeled emotion only 82% of the time.
 But reading through the errors, most weren't model mistakes. Is a cockroach in your apartment *fear* or
@@ -106,9 +109,9 @@ Results for sft_v41 on held-out synthetic points:
 | picks an acceptable emotion | 0.97 | 0.97 |
 | picks the right level | 0.86 | **0.89** |
 | reacts when it shouldn't | **0.06** | 0.12 |
-| mark recall / precision | 0.78 / 0.78 | **0.93 / 0.92** |
+| annotate recall / precision | 0.78 / 0.78 | **0.93 / 0.92** |
 
-Lookups, replies and skips held steady or improved. The catch is the second-to-last row: the new model is
+Lookups, speaking and skips held steady or improved. The catch is the second-to-last row: the new model is
 more eager, and sometimes reacts mid-sentence before the thought is finished. That's the next thing to fix,
 either with a stricter threshold for reacting or with preference training (DPO) on exactly those moments.
 
@@ -132,14 +135,11 @@ npm ci
 npm run dev -- --port 5173
 ```
 
-Open [localhost:5173](http://localhost:5173), pick a **Model source**, switch to **Live**, and type.
+Open [localhost:5173](http://localhost:5173), switch to **Live**, and type. The page always runs the trained
+checkpoint, so it needs a `.env` (below).
 
-- **Fixture** needs no keys. A toy rule-based policy marks words after an instruction like
-  `underline filler words`. It's useful for trying the UI.
-- **Trained checkpoint** runs the real model and needs a `.env` (below).
-
-What the model says appears in the box **above** where you type. It says one thing at a time: each new reply or
-reaction replaces the one before. **Live** decides automatically as you type, **Pause** stops it, and **Step**
+What the model says appears in the box **above** where you type. It says one thing at a time: each new thing it
+says replaces the one before. **Live** decides automatically as you type, **Pause** stops it, and **Step**
 (while paused) makes exactly one decision. The side panel shows how the model scored each action.
 
 ### Configuring the trained model
@@ -165,7 +165,7 @@ served with SGLang) it's a few hundred milliseconds once warm.
 ```sh
 cd backend && uv run pytest -q             # ~870 tests, all mocked: no paid calls
 cd frontend && npm test -- --run && npm run build
-cd frontend && npx playwright install chromium && npm run test:e2e
+cd frontend && npx playwright install chromium && npm run test:e2e   # runs the server with MODEL_SOURCE=fixture (no keys)
 ```
 
 ### Where things are

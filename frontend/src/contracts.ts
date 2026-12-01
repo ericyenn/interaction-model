@@ -1,6 +1,8 @@
 // Mirrors backend/app/contracts.py (SessionRecord and the models it holds) as the session JSON arrives.
 export const ACTIONS = ['idle','mark','delegate','skip','respond','backchannel'] as const  // the scored names (v4)
 export type ScoredName = typeof ACTIONS[number]
+// What the page calls each action. The model's JSON keeps the names it was trained on (mark, delegate, respond).
+export const DISPLAY_NAME: Record<ScoredName,string> = {idle:'idle',mark:'annotate',delegate:'lookup',skip:'skip',respond:'speak',backchannel:'backchannel'}
 export type ActionName = ScoredName | 'integrate'  // integrate: fixture demo and recorded sessions only
 export interface Action {kind:ActionName; destination?:'document'|'card'|null; start?:number|null; end?:number|null; quote:string; category:string; replacement:string; query:string; lookup_id:string; source_id:string; text:string; reason:string}
 export interface Source {id:string; title:string; url:string; excerpt:string}

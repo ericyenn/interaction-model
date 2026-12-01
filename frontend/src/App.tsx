@@ -5,7 +5,6 @@ import {DocumentEditor} from './DocumentEditor'
 import {createSampler,type Sampler} from './sampler'
 import type {Ack,Session,Suppression} from './contracts'
 
-type Source='fixture'|'tinker'
 // prompt_version mirrors the server snapshot so effects still match in the editor; it is never sent.
 type Local={text:string;revision:number;prompt_version:number;generation:number;mode:'live'|'paused';typing:boolean;undo_suppressions:Suppression[]}
 const EMPTY:Local={text:'',revision:0,prompt_version:0,generation:0,mode:'paused',typing:false,undo_suppressions:[]}
@@ -15,7 +14,7 @@ const SETTLED=new Set(['Paused','Following your writing'])
 function statusLine(s:Session){
  const d=s.decisions.at(-1),a=d?.action
  if(s.busy||!SETTLED.has(s.status)||d?.outcome!=='executed'||!a)return s.status
- const did={mark:`marked “${a.quote}”`,delegate:`looking up “${a.query}”`,integrate:'held a fact',respond:'replied',skip:'dropped a lookup',backchannel:'reacted',idle:''}[a.kind]
+ const did={mark:`annotated “${a.quote}”`,delegate:`looking up “${a.query}”`,integrate:'held a fact',respond:'spoke',skip:'dropped a lookup',backchannel:'reacted',idle:''}[a.kind]
  return did?`${s.status} · ${did}`:s.status
 }
 
@@ -24,7 +23,6 @@ export default function App(){
  const sid=useRef('')
  const lastAccepted=useRef(0)
  const [local,setLocal]=useState<Local>(EMPTY);const current=useRef(local);current.current=local
- const [source,setSource]=useState<Source>('fixture')
  const [error,setError]=useState('')
  const [resetKey,setResetKey]=useState(0)
  const [stepping,setStepping]=useState(false)
@@ -52,7 +50,8 @@ export default function App(){
   void sendInput(next)
  }
  function startSampler(){sampler.current?.dispose();const id=sid.current;sampler.current=mounted.current?createSampler(typing=>sample(id,typing)):null}
- async function create(next:Source,restore=false){
+ // Every session runs the trained checkpoint (the server's MODEL_SOURCE decides; it defaults to tinker).
+ async function create(restore=false){
   setError('')
   sampler.current?.dispose()  // nothing pending may post for the session being left
   let created=false
@@ -60,9 +59,9 @@ export default function App(){
    if(sid.current){await enqueue(`/sessions/${sid.current}/mode`,{mode:'paused'})}
    let s:Session
    const saved=restore?localStorage.getItem('interaction-session'):null
-   if(saved){try{s=await api<Session>(`/sessions/${saved}`)}catch{s=await api<Session>('/sessions',{source:next})}}
-   else s=await api<Session>('/sessions',{source:next})
-   sid.current=s.id;lastAccepted.current=s.last_event;localStorage.setItem('interaction-session',s.id);setSource(s.source);setSession(s)
+   if(saved){try{s=await api<Session>(`/sessions/${saved}`)}catch{s=await api<Session>('/sessions',{})}}
+   else s=await api<Session>('/sessions',{})
+   sid.current=s.id;lastAccepted.current=s.last_event;localStorage.setItem('interaction-session',s.id);setSession(s)
    const p=s.snapshot;update({text:p.text,revision:p.revision,prompt_version:p.prompt_version,generation:p.generation,mode:p.mode,typing:false,undo_suppressions:p.undo_suppressions})
    setResetKey(k=>k+1);queue.current=Promise.resolve();created=true
   }catch(e){setError(`Could not reach the local server: ${(e as Error).message}`)}
@@ -70,7 +69,7 @@ export default function App(){
   // it still ends with a typing:false pause sample.
   finally{startSampler();if(!created&&current.current.typing)sampler.current?.edit()}
  }
- useEffect(()=>{mounted.current=true;void create('fixture',true);return()=>{mounted.current=false;sampler.current?.dispose();sampler.current=null}},[])
+ useEffect(()=>{mounted.current=true;void create(true);return()=>{mounted.current=false;sampler.current?.dispose();sampler.current=null}},[])
  useEffect(()=>{
   if(!session?.id)return
   const events=new EventSource(`/api/sessions/${session.id}/stream?after=${session.last_event}`)
@@ -107,16 +106,12 @@ export default function App(){
    <button type="button" aria-pressed={local.mode==='live'} disabled={!connected} onClick={()=>void mode('live')}>Live</button>
    <button type="button" aria-pressed={local.mode==='paused'} disabled={!connected} onClick={()=>void mode('paused')}>Pause</button>
    <button type="button" aria-busy={stepping} disabled={!connected||local.mode!=='paused'||busy} onClick={()=>void step()}>Step</button>
-   <select aria-label="Model source" value={source} disabled={!connected||stepping} onChange={e=>void create(e.target.value as Source)}>
-    <option value="fixture">Fixture</option>
-    <option value="tinker">Trained checkpoint</option>
-   </select>
   </div>
   <main className="workspace">
    <div className="writing">
     <section className="model-says" aria-label="Model" aria-live="polite">
      {said&&<article key={said.id} className={said.kind==='backchannel'?'card reaction':'card'}>
-      <p className="card-label">{said.kind==='backchannel'?`${said.emotion} · ${said.level}`:said.source?'Held fact':said.query?'Reply':'Response'}</p>
+      <p className="card-label">{said.kind==='backchannel'?`${said.emotion} · ${said.level}`:said.source?'Held fact':said.query?'Speak':'Response'}</p>
       <p className="card-text">{said.text}</p>
       {said.query&&<p className="card-query">re: {said.query}</p>}
       {said.source&&<a href={said.source.url} target="_blank" rel="noreferrer">{said.source.title}</a>}
