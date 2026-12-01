@@ -97,14 +97,6 @@ at a time: events that arrive meanwhile fold into a single follow-up decision on
 that comes back after the text moved is dropped, except annotations (re-found in the current text) and
 lookups, skips, speech and reactions (which are allowed to interrupt).
 
-**The prompt cap.** Prompts are capped at 3,000 tokens. Past that, the oldest events are dropped, except the
-first three (usually the instruction) and the model's earlier actions, which are never dropped.
-
-**Struggles.** The rules took four revisions to get right. The hardest was restarts: early versions wiped
-the model's history whenever you edited an earlier sentence, so it would annotate the same words again or
-forget an open lookup. Every recorded live session can now be replayed into the stream builder and must
-reproduce exactly what the model saw, byte for byte, which is what caught most of these bugs.
-
 ## Step 3: Making data that doesn't exist
 
 There is no dataset of "the right moment to interrupt someone", so we built one in three parts.
@@ -121,19 +113,18 @@ There is no dataset of "the right moment to interrupt someone", so we built one 
    that point at text that exists.
 
 The first dataset had **4,483 labeled points**. We trained on 2,000 interaction points plus 1,000 general chat
-rows (so the model keeps writing normally):
+rows (so the model keeps writing normally). The main actions:
 
-| idle | annotate | lookup | integrate | speak | skip |
-|---|---|---|---|---|---|
-| 1,163 | 398 | 196 | 145 | 56 | 42 |
+| idle | annotate | lookup | speak | skip |
+|---|---|---|---|---|
+| 1,163 | 398 | 196 | 56 | 42 |
 
 ## Step 4: The first model, and why we redesigned the actions
 
 The first checkpoint (sft_2000) learned the common cases well: it stayed idle on about 99% of quiet moments
 and annotated with good precision. But **lookups, skips and speaking didn't behave as intended.** Looking at
-the table above, the reason is plain: speaking and skipping had only 56 and 42 examples. There was also a
-sixth action, *integrate* (quietly holding a fact), whose boundary with *speak* was never clear, even to the
-labeler.
+the table above, the reason is plain: speaking and skipping had only 56 and 42 examples, and the rules for
+when each should happen were still loose.
 
 So we rewrote the behavior rules before generating more data:
 
@@ -142,7 +133,6 @@ So we rewrote the behavior rules before generating more data:
 - **skip** cancels a lookup once it's no longer needed.
 - **speak** brings up a ready result once you've paused, or interrupts while you're typing only if you're
   writing something the result contradicts.
-- **integrate was dropped.**
 
 ## Step 5: Filling the lookup holes
 
@@ -240,8 +230,7 @@ model, 300 general chat rows and the 123 extra annotation rows.
 
 | Stage | The hole that was hardest to fill |
 |---|---|
-| Chunker | restarts: keeping the model's memory when you edit earlier text |
-| First model | speaking and skipping, with too few examples and a blurry integrate action |
+| First model | speaking and skipping, with too few examples and loose rules |
 | Lookups | interrupting mid-typing on a contradiction, and staying idle (about 1 in 5 quiet moments over-triggered) |
 | Reactions | surprise, jokes (reacting at the punchline), and reacting while you're still typing |
 | Relabel | the model reacting too eagerly before a thought is finished |
