@@ -1,5 +1,7 @@
 # Teaching a small model when to speak
 
+<p align="center"><a href="docs/media/demo.mp4"><img src="docs/media/demo.gif" width="640" alt="Demo of the interaction model reacting while someone types"></a></p>
+
 Turn-based messaging isn't natural for how we think and communicate. Inspired by Thinking Machines' interaction model, I decided to create my own text based interaction model with the goal of simulating how I would like to see agents communicating with us in the future.
 
 ## Interaction Model
