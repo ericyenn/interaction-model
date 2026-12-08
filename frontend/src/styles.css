@@ -8,6 +8,7 @@
  --bar:#a3a39e;
  --accent:#8a5a2c;
  --selection:#ebe3d8;
+ --bubble:#ffffff;
  font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
  font-size:16px;
  line-height:1.5;
@@ -16,8 +17,9 @@
  color:var(--text);
  background:var(--bg);
 }
+/* Theme: the page sets data-theme on <html> (sun/moon button); the media query covers the first paint before it does. */
 @media (prefers-color-scheme:dark){
- :root{
+ :root:not([data-theme=light]){
   --bg:#161615;
   --text:#e9e9e6;
   --muted:#a4a49f;
@@ -25,8 +27,21 @@
   --bar:#6b6b67;
   --accent:#c99e72;
   --selection:#3b342c;
+  --bubble:#21211f;
  }
 }
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{
+  color-scheme:dark;
+  --bg:#161615;
+  --text:#e9e9e6;
+  --muted:#a4a49f;
+  --line:#2f2f2d;
+  --bar:#6b6b67;
+  --accent:#c99e72;
+  --selection:#3b342c;
+  --bubble:#21211f;
+ }
 
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg)}
@@ -48,6 +63,10 @@ a{color:inherit;text-underline-offset:3px;text-decoration-thickness:1px}
 .controls select:hover:not(:disabled){color:var(--text)}
 .controls select:disabled{opacity:.45}
 .controls option{background:var(--bg);color:var(--text)}
+.controls-divider{width:1px;height:18px;background:var(--line);margin:0 6px}
+.controls .theme-toggle{display:inline-flex;align-items:center;padding:6px 8px}
+.controls .icon{width:14px;height:14px;display:block}
+.controls .motion-toggle{min-width:44px;text-transform:lowercase}
 
 .workspace{display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:64px;align-items:start}
 .writing{min-width:0}
@@ -70,15 +89,22 @@ a{color:inherit;text-underline-offset:3px;text-decoration-thickness:1px}
 .error{margin-top:4px;font-size:13px;color:var(--text)}
 .error button{background:none;border:0;padding:0 0 0 6px;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 
-.card{padding-left:16px;border-left:1px solid var(--line);max-width:60ch}
-/* What the model is saying now: one statement, above the typing box, replaced by the next. */
-.model-says{min-height:6.5em;margin-bottom:16px;padding:14px 18px;border:1px solid var(--line);display:flex;align-items:center}
-.model-says .card{animation:said .2s ease}
-@keyframes said{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:none}}
-.card-label{font-size:13px;color:var(--muted)}
-.card-text{margin-top:4px;font-size:16px;line-height:1.6}
-.card a{display:inline-block;margin-top:6px;font-size:13px;color:var(--muted)}
-.card a:hover{color:var(--text)}
+/* The assistant: a robot that speaks in a bubble, one statement at a time (the newest replaces the last). */
+.speaker{display:flex;align-items:flex-end;gap:14px;min-height:104px;margin-bottom:20px}
+.robot{flex:none;font-size:44px;line-height:1;transform-origin:50% 100%;user-select:none;filter:saturate(.9)}
+.robot.speaking{animation:bob .45s ease}
+@keyframes bob{0%{transform:none}35%{transform:translateY(-5px) rotate(-6deg)}70%{transform:translateY(0) rotate(3deg)}100%{transform:none}}
+.model-says{flex:1;min-width:0;display:flex;align-items:flex-end;padding-bottom:6px}
+.bubble{position:relative;max-width:60ch;padding:10px 16px 12px;border-radius:18px;background:var(--bubble);border:1px solid var(--line);box-shadow:0 1px 2px rgb(0 0 0 / .04),0 4px 14px rgb(0 0 0 / .05);transform-origin:0 100%;animation:pop .24s cubic-bezier(.2,.9,.3,1.25)}
+.bubble::before{content:"";position:absolute;left:-7px;bottom:12px;width:12px;height:12px;background:var(--bubble);border-left:1px solid var(--line);border-bottom:1px solid var(--line);transform:rotate(45deg)}
+@keyframes pop{from{opacity:0;transform:scale(.85) translateY(4px)}to{opacity:1;transform:none}}
+.bubble-part+.bubble-part{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.bubble-label{font-size:12px;letter-spacing:.02em;color:var(--muted)}
+.bubble-text{margin-top:2px;font-size:16px;line-height:1.55}
+.bubble.reaction .bubble-text{font-style:italic}
+.bubble-query{margin-top:4px;font-size:12px;color:var(--muted)}
+.bubble a{display:inline-block;margin-top:6px;font-size:13px;color:var(--muted)}
+.bubble a:hover{color:var(--text)}
 
 /* Six rows: name, percentage, hairline bar. */
 .actions{position:sticky;top:24px}
@@ -101,10 +127,11 @@ a{color:inherit;text-underline-offset:3px;text-decoration-thickness:1px}
  .document-editor .cm-editor,.document-editor .cm-content{min-height:44vh}
  .document-editor .cm-content{padding:18px 18px 36px;font-size:17px}
  .placeholder{top:18px;left:18px;right:18px;font-size:17px}
+ .speaker{min-height:88px;gap:10px}
+ .robot{font-size:36px}
 }
-@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+/* Animations: the low/high button sets data-motion; low turns every transition and animation off. */
+:root[data-motion=low] *{transition:none!important;animation:none!important}
+@media (prefers-reduced-motion:reduce){:root:not([data-motion=high]) *{transition:none!important;animation:none!important}}
 
-.card-query{margin:.25rem 0 0;font-size:.8rem;opacity:.6}
 
-.card.reaction{border-left:3px solid currentColor;opacity:.92}
-.card.reaction .card-text{font-style:italic}

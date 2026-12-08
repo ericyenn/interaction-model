@@ -109,3 +109,34 @@ async def test_v3_respond_missing_source_uses_the_only_ready_lookup():
     t = ParallelTransport({'respond': math.log(.9)}, '{"action": "respond", "text": "it was 1969"}')
     d = await TrainedPolicy(t, 'v3').decide(ready_snapshot(), 'STREAM')
     assert d.action.kind == 'respond' and d.action.lookup_id == 't0'
+
+
+class Continuing(FakeTransport):
+    """Has complete_from(): a completion with the given head already written after the prefill."""
+    def __init__(self, scores, completion, continued):
+        super().__init__(scores, completion)
+        self.continued, self.heads = continued, []
+
+    async def complete_from(self, prefix, head):
+        self.heads.append(head)
+        return '{"action": "' + head + self.continued
+
+
+async def test_respond_without_text_is_retried_with_text_prefilled():
+    t = Continuing({'respond': math.log(.9)}, '{"action": "respond", "source": "lookup_0"}', 'april 15, 1947"}')
+    d = await TrainedPolicy(t, 'v4').decide(ready_snapshot(), 'STREAM')
+    assert t.heads == ['respond", "source": "lookup_0", "text": "']
+    assert d.outcome != 'failed' and d.action.kind == 'respond'
+    assert (d.action.lookup_id, d.action.text) == ('t0', 'april 15, 1947')
+
+
+async def test_respond_retry_that_still_fails_is_a_failed_decision():
+    t = Continuing({'respond': math.log(.9)}, '{"action": "respond", "source": "lookup_0"}', '')
+    d = await TrainedPolicy(t, 'v4').decide(ready_snapshot(), 'STREAM')
+    assert len(t.heads) == 1 and d.outcome == 'failed' and d.action is None
+
+
+async def test_other_unparseable_actions_are_not_retried():
+    t = Continuing({'skip': math.log(.9)}, '{"action": "skip", "source": "lookup_0"}', 'x"}')
+    d = await TrainedPolicy(t, 'v4').decide(ready_snapshot(), 'STREAM')
+    assert t.heads == [] and d.outcome == 'failed'

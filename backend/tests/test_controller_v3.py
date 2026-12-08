@@ -86,8 +86,9 @@ async def test_two_delegates_out_of_order(tmp_path):
     text = rendered(c)
     assert text.index('tool_id=lookup_1>\nThe Moon') < text.index(f'tool_id=lookup_0>\n{HOBBIT}')
     await c.step()
-    assert (c.state['cards'][-1]['text'], c.state['cards'][-1]['query']) == ('it came out in 1937', 'year hobbit')
-    assert tool_of(c, 0)['state'] == 'surfaced' and tool_of(c, 1)['state'] == 'ready'
+    assert (c.state['cards'][0]['text'], c.state['cards'][0]['query']) == ('it came out in 1937', 'year hobbit')
+    # the other ready answer is said with it (one bubble), so both are surfaced
+    assert tool_of(c, 0)['state'] == 'surfaced' and tool_of(c, 1)['state'] == 'surfaced'
     assert '{"action": "respond", "source": "lookup_0"}' in rendered(c)
 
 
@@ -166,12 +167,29 @@ async def test_empty_respond_is_blocked(tmp_path):
     assert c.state['decisions'][-1]['outcome'] in ('blocked', 'failed') and not c.state['cards']  # the Action contract may reject it first
 
 
-async def test_no_autoskip_v3(tmp_path):
+async def test_no_autoskip_v3_while_the_request_is_still_there(tmp_path):
     c = make(tmp_path, QueuePolicy(delegate('year hobbit')))
     await c.input(text='when was the hobbit published', revision=1, typing=False)
     await c.step()
-    await c.input(text='never mind', revision=2, typing=False)
+    await c.input(text='when was the hobit published? never mind, the date is in the back of the book', revision=2,
+                  typing=False)  # a typo and more text: the request is still there, so the model decides
     assert tool_of(c, 0)['state'] == 'pending'
+
+
+async def test_a_lookup_closes_when_its_request_text_is_deleted(tmp_path):
+    policy = QueuePolicy(delegate('year hobbit'), delegate('moon distance'), respond(1, 'about 384,400 km'))
+    c = make(tmp_path, policy, version='v4')
+    await c.input(text='when was the hobbit published', revision=1, typing=False)
+    await c.step()
+    c.search.answer('year hobbit', HOBBIT); await settle(c)
+    assert tool_of(c, 0)['state'] == 'ready'
+    await c.input(text='', revision=2, typing=False)  # the user clears the box (or deletes that passage)
+    assert tool_of(c, 0)['state'] == 'skipped'
+    await c.input(text='how far away is the moon', revision=3, typing=False)
+    await c.step()
+    c.search.answer('moon distance', 'The Moon is about 384,400 km away.'); await settle(c)
+    await c.step()
+    assert [k['text'] for k in c.state['cards']] == ['about 384,400 km']  # the old answer is not said with it
 
 
 async def test_autoskip_still_in_v2(tmp_path):
@@ -247,3 +265,29 @@ async def test_skip_of_failed_lookup_is_recorded(tmp_path):
     await c.step(); c.search.answer('my cousin birthday', None); await settle(c); await c.step()
     assert c.state['decisions'][-1]['outcome'] == 'executed'
     assert '{"action": "skip", "source": "lookup_0"' in rendered(c)
+
+
+async def test_speaking_also_says_every_other_waiting_answer_together(tmp_path):
+    policy = QueuePolicy(delegate('year hobbit'), delegate('moon distance'), delegate('tallest tree'), respond(1, 'about 384,400 km'))
+    c = make(tmp_path, policy)
+    await c.input(text='when was the hobbit published, how far is the moon, tallest tree', revision=1, typing=False)
+    await c.step(); await c.step(); await c.step()
+    c.search.answer('year hobbit', HOBBIT); c.search.answer('moon distance', 'The Moon is about 384,400 km away.')
+    await settle(c)
+    await c.step()  # tree still pending: only the ready ones are said
+    cards = c.state['cards']
+    assert [k['text'] for k in cards] == ['about 384,400 km', HOBBIT]
+    assert cards[0]['group'] and cards[0]['group'] == cards[1]['group']
+    assert [tool_of(c, i)['state'] for i in range(3)] == ['surfaced', 'surfaced', 'pending']
+    assert rendered(c).count('"action": "respond"') == 2  # the model sees both as said
+
+
+async def test_a_skipped_answer_is_not_said_with_the_others(tmp_path):
+    policy = QueuePolicy(delegate('year hobbit'), delegate('moon distance'), skip(0, 'moved on'), respond(1, 'about 384,400 km'))
+    c = make(tmp_path, policy)
+    await c.input(text='when was the hobbit published, how far is the moon', revision=1, typing=False)
+    await c.step(); await c.step()
+    c.search.answer('year hobbit', HOBBIT); c.search.answer('moon distance', 'The Moon is about 384,400 km away.')
+    await settle(c)
+    await c.step(); await c.step()
+    assert [k['text'] for k in c.state['cards']] == ['about 384,400 km']

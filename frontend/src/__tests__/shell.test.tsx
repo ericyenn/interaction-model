@@ -88,6 +88,30 @@ test('the model box is empty until the model says something',async()=>{
  render(<App/>)
  const box=await screen.findByRole('region',{name:'Model'})
  expect(box).toHaveTextContent('')
+ expect(document.querySelector('.bubble')).toBeNull()
+ expect(screen.getByRole('img',{name:'Assistant'})).toHaveTextContent('🤖')
+})
+
+test('answers said together share one bubble; an older group is replaced',async()=>{
+ const said={...session,cards:[{id:'o',text:'old answer',source:null,query:'q0',group:'g0'},{id:'a',text:'about 384,400 km',source:null,query:'moon distance',group:'g1'},{id:'b',text:'The Hobbit was first published in 1937.',source:null,query:'year hobbit',group:'g1'}]}
+ fetchMock.mockImplementation(async()=>new Response(JSON.stringify(said),{status:200}))
+ render(<App/>)
+ const box=await screen.findByRole('region',{name:'Model'})
+ await waitFor(()=>expect(within(box).getByText('about 384,400 km')).toBeVisible())
+ expect(within(box).getByText('The Hobbit was first published in 1937.')).toBeVisible()
+ expect(within(box).getByText('re: year hobbit')).toBeVisible()
+ expect(screen.queryByText('old answer')).not.toBeInTheDocument()
+ expect(box.querySelectorAll('.bubble')).toHaveLength(1)
+})
+
+test('the robot speaks in a speech bubble',async()=>{
+ const said={...session,cards:[{id:'b',kind:'backchannel' as const,emotion:'joy',level:2,text:'ha nice',source:null}]}
+ fetchMock.mockImplementation(async()=>new Response(JSON.stringify(said),{status:200}))
+ render(<App/>)
+ const box=await screen.findByRole('region',{name:'Model'})
+ await waitFor(()=>expect(within(box).getByText('ha nice')).toBeVisible())
+ expect(within(box).getByText('ha nice').closest('.bubble')).not.toBeNull()
+ expect(screen.getByRole('img',{name:'Assistant'})).toHaveClass('speaking')
 })
 
 test('the status line names what the latest executed decision did',async()=>{
@@ -215,4 +239,12 @@ test('nothing is posted after the page goes away',async()=>{
   await vi.advanceTimersByTimeAsync(5000)
   expect(events()).toHaveLength(0)
  }finally{vi.useRealTimers()}
+})
+
+test('a page load always starts a fresh session (the last one, and its text, is not restored)',async()=>{
+ localStorage.setItem('interaction-session','old-session')
+ await ready()
+ const urls=fetchMock.mock.calls.map(([url,init])=>`${(init as RequestInit|undefined)?.method??'GET'} ${String(url)}`)
+ expect(urls.some(u=>u.includes('old-session'))).toBe(false)
+ expect(urls.some(u=>u==='POST /api/sessions')).toBe(true)
 })

@@ -194,7 +194,7 @@ def generate(pilot: bool, seed: int, out_dir: Path, scenarios_path: Path, labele
              profile: TypingProfile | None = None,
              scale: float = 1.0, overwrite: bool = False, ask_rates: AskRates | None = None,
              resume: bool = False, eval_fraction: float = 0.15, max_items: int = 40,
-             ask_mode: str = 'rates', version: str = 'v3') -> Path | None:
+             ask_mode: str = 'rates', version: str = 'v3', rules: str = '') -> Path | None:
     """Simulate, label and write `points.jsonl`, `scenario_tags.json`, `report.json` in `out_dir`.
 
     Only a selected subset of points is asked (`ask_rates`, default `AskRates()`; `AskRates.everything()`
@@ -221,7 +221,7 @@ def generate(pilot: bool, seed: int, out_dir: Path, scenarios_path: Path, labele
         raise ValueError(f'no valid scenarios in {scenarios_path}: {bad[:3]}')
     if len({s.id for s in scenarios}) != len(scenarios):
         raise ValueError('duplicate scenario ids')
-    if ask_mode not in ('rates', 'window', 'boundary'):
+    if ask_mode not in ('rates', 'window', 'boundary', 'all'):
         raise ValueError(f'unknown ask_mode {ask_mode!r}')
     if version not in ('v3', 'v4'):
         raise ValueError(f'generate writes v3 or v4 labels, not {version!r}')
@@ -261,8 +261,9 @@ def generate(pilot: bool, seed: int, out_dir: Path, scenarios_path: Path, labele
         from .grid import NOT_FOR_ME, group_of
         windows = {s.id: WindowCtx.for_scenario(s.text, s.instruction, s.noise, group_of(s) in NOT_FOR_ME)
                    for s in scenarios}
-    result = drive(runs, work_dir, labeler_hook, max_items=max_items, ask_rates=ask_rates, seed=seed, resume=resume,
-                   windows=windows, version=version)
+    result = drive(runs, work_dir, labeler_hook, max_items=max_items,
+                   ask_rates=None if ask_mode == 'all' else ask_rates,  # all: every point is asked (policy rollouts)
+                   seed=seed, resume=resume, windows=windows, version=version, rules=rules)
     if result.get('pending_round'):  # step mode: stop here; resume once the round's labels exist
         print(f'round ready: {result["pending_round"]}\n  write labels to: '
               f'{Path(result["pending_round"]).with_suffix(".labels.jsonl")}', flush=True)

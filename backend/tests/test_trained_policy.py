@@ -444,3 +444,17 @@ async def test_mark_completion_budget_covers_eight_spans():
     transport = ready_transport(Recording)
     await transport.complete(transport.prefix('hello'), 'mark')
     assert budgets[-1] >= 320
+
+
+async def test_complete_from_prefills_the_given_head_and_returns_the_whole_action():
+    class Completing(TrainedTransport):
+        async def request(self, tokens, max_tokens, **kwargs):
+            self.sent = tokens
+            body = self.tokenizer.encode('it was 1947"}')
+            return SimpleNamespace(sequences=[SimpleNamespace(tokens=body + [PieceTokenizer.STOP], stop_reason='stop')])
+    transport = ready_transport(Completing)
+    prefix = transport.prefix('hello')
+    head = 'respond", "source": "lookup_0", "text": "'
+    text = await transport.complete_from(prefix, head)
+    assert transport.sent == prefix + transport.tokenizer.encode(head)
+    assert text == '{"action": "respond", "source": "lookup_0", "text": "it was 1947"}'

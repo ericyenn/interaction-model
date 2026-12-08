@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react'
 import {api} from './api'
 import {ActionPanel} from './ActionPanel'
+import {Appearance} from './Appearance'
 import {DocumentEditor} from './DocumentEditor'
 import {createSampler,type Sampler} from './sampler'
 import type {Ack,Session,Suppression} from './contracts'
@@ -51,17 +52,15 @@ export default function App(){
  }
  function startSampler(){sampler.current?.dispose();const id=sid.current;sampler.current=mounted.current?createSampler(typing=>sample(id,typing)):null}
  // Every session runs the trained checkpoint (the server's MODEL_SOURCE decides; it defaults to tinker).
- async function create(restore=false){
+ // Every page load starts a fresh, empty session: earlier text and its open lookups are never restored.
+ async function create(){
   setError('')
   sampler.current?.dispose()  // nothing pending may post for the session being left
   let created=false
   try{
    if(sid.current){await enqueue(`/sessions/${sid.current}/mode`,{mode:'paused'})}
-   let s:Session
-   const saved=restore?localStorage.getItem('interaction-session'):null
-   if(saved){try{s=await api<Session>(`/sessions/${saved}`)}catch{s=await api<Session>('/sessions',{})}}
-   else s=await api<Session>('/sessions',{})
-   sid.current=s.id;lastAccepted.current=s.last_event;localStorage.setItem('interaction-session',s.id);setSession(s)
+   const s=await api<Session>('/sessions',{})
+   sid.current=s.id;lastAccepted.current=s.last_event;setSession(s)
    const p=s.snapshot;update({text:p.text,revision:p.revision,prompt_version:p.prompt_version,generation:p.generation,mode:p.mode,typing:false,undo_suppressions:p.undo_suppressions})
    setResetKey(k=>k+1);queue.current=Promise.resolve();created=true
   }catch(e){setError(`Could not reach the local server: ${(e as Error).message}`)}
@@ -69,7 +68,7 @@ export default function App(){
   // it still ends with a typing:false pause sample.
   finally{startSampler();if(!created&&current.current.typing)sampler.current?.edit()}
  }
- useEffect(()=>{mounted.current=true;void create(true);return()=>{mounted.current=false;sampler.current?.dispose();sampler.current=null}},[])
+ useEffect(()=>{mounted.current=true;void create();return()=>{mounted.current=false;sampler.current?.dispose();sampler.current=null}},[])
  useEffect(()=>{
   if(!session?.id)return
   const events=new EventSource(`/api/sessions/${session.id}/stream?after=${session.last_event}`)
@@ -100,23 +99,32 @@ export default function App(){
  const busy=!!session?.busy||stepping
  // The model says one thing at a time: its newest statement replaces the one before.
  const said=session?.cards.at(-1)
+ // Answers said in the same breath (one speak plus the other waiting answers) share a group: one bubble.
+ const saying=said?(said.group?(session?.cards??[]).filter(c=>c.group===said.group):[said]):[]
  return <div className="page">
   <h1 className="visually-hidden">Interaction lab</h1>
   <div className="controls" role="group" aria-label="Model controls">
    <button type="button" aria-pressed={local.mode==='live'} disabled={!connected} onClick={()=>void mode('live')}>Live</button>
    <button type="button" aria-pressed={local.mode==='paused'} disabled={!connected} onClick={()=>void mode('paused')}>Pause</button>
    <button type="button" aria-busy={stepping} disabled={!connected||local.mode!=='paused'||busy} onClick={()=>void step()}>Step</button>
+   <span className="controls-divider" aria-hidden="true"/>
+   <Appearance/>
   </div>
   <main className="workspace">
    <div className="writing">
-    <section className="model-says" aria-label="Model" aria-live="polite">
-     {said&&<article key={said.id} className={said.kind==='backchannel'?'card reaction':'card'}>
-      <p className="card-label">{said.kind==='backchannel'?`${said.emotion} · ${said.level}`:said.source?'Held fact':said.query?'Speak':'Response'}</p>
-      <p className="card-text">{said.text}</p>
-      {said.query&&<p className="card-query">re: {said.query}</p>}
-      {said.source&&<a href={said.source.url} target="_blank" rel="noreferrer">{said.source.title}</a>}
-     </article>}
-    </section>
+    <div className="speaker">
+     <span role="img" aria-label="Assistant" className={said?'robot speaking':'robot'} key={said?.id??'quiet'}>🤖</span>
+     <section className="model-says" aria-label="Model" aria-live="polite">
+      {said&&<article key={said.id} className={said.kind==='backchannel'?'bubble reaction':'bubble'}>
+       {saying.map(card=><div key={card.id} className="bubble-part">
+        <p className="bubble-label">{card.kind==='backchannel'?`${card.emotion} · ${card.level}`:card.source?'Held fact':card.query?'Speak':'Response'}</p>
+        <p className="bubble-text">{card.text}</p>
+        {card.query&&<p className="bubble-query">re: {card.query}</p>}
+        {card.source&&<a href={card.source.url} target="_blank" rel="noreferrer">{card.source.title}</a>}
+       </div>)}
+      </article>}
+     </section>
+    </div>
     <div className="box">
      {!local.text&&<p className="placeholder" aria-hidden="true">Write, or give an instruction.</p>}
      <DocumentEditor key={resetKey} {...local} initial_marks={session?.snapshot.marks??[]} effects={session?.effects??[]} onChange={onChange} onAck={ack}/>

@@ -14,5 +14,5 @@ export interface Scores {logprobs:Record<ScoredName,number>;probabilities:Record
 export interface Decision {id:string;snapshot:Snapshot;scores:Scores|null;selected_action:ActionName|null;action:Action|null;outcome:string;reason:string;latency_ms:number;provenance:'fixture'|'tinker'}
 export interface Effect {id:string;decision_id:string;revision:number;prompt_version:number;generation:number;action:Action;manual:boolean}
 export interface Ack {applied:boolean;resulting_revision:number;reason:string}
-export interface Card {id:string;text:string;source?:Source|null;query?:string;kind?:'reply'|'backchannel'|'';emotion?:string;level?:number|null}
+export interface Card {id:string;text:string;source?:Source|null;query?:string;kind?:'reply'|'backchannel'|'';emotion?:string;level?:number|null;group?:string}
 export interface Session {id:string;source:'fixture'|'tinker';snapshot:Snapshot;decisions:Decision[];effects:Effect[];cards:Card[];status:string;busy:boolean;last_event:number;stream:Record<string,unknown>}

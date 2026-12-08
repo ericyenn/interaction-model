@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+import re
 import time
 from collections import Counter
 from .action_map import lookup_alias, relocate_mark
@@ -18,6 +19,18 @@ TRUNCATED='Stream truncated: oldest events dropped to fit the prompt limit'
 LEGACY_INPUT={'schema_version','prompt','prompt_version'}  # prompt-bar fields are ignored
 TRAINED_FACT_MAX=300
 V3_MAX_PENDING=3  # lookups in flight at once (v3 allows several)
+
+
+def request_deleted(context,text):
+    """The text a lookup was asked from is gone: the box is empty, or fewer than half the words at the end of
+    that text remain (a typo fix or more typing keeps them)."""
+    if not text.strip():
+        return True
+    words=re.findall(r"[a-z0-9']{3,}",context[-120:].lower())
+    if not words:
+        return False
+    present=set(re.findall(r"[a-z0-9']{3,}",text.lower()))
+    return sum(w in present for w in words)<len(words)/2
 
 
 def map_spans(old,new,spans):
@@ -303,6 +316,16 @@ class Controller:
         restarts=self.stream.restarts
         appended=self._observe(now)
         cleared=self.stream.restarts>restarts and not self.stream.text.strip()
+        if old_text!=s['text'] and self.prompt_version in ('v3','v4'):
+            # v3/v4: the model decides when to skip, but a lookup whose request text was deleted (the box
+            # cleared, that passage erased) is closed here, so its answer is never said with another one
+            for tool in s['tools']:
+                if tool['state'] in ('pending','ready') and request_deleted(tool['context_text'],s['text']):
+                    tool.update(state='skipped',reason='The request was deleted')
+                    if not cleared:  # a cleared box restarts the stream; otherwise the model sees it closed
+                        self._record_dict({'action':'skip','source':lookup_alias(s['tools'],tool['id']),
+                                           'reason':'the request was deleted'})
+                    self.publish('tool',tool)
         if old_text!=s['text'] and self.prompt_version not in ('v3','v4'):  # v3: the model decides when to skip
             for tool in s['tools']:
                 if tool['state'] in ('pending','ready') and tool['context_text'] and tool['context_text'] not in s['text']:
@@ -605,11 +628,21 @@ class Controller:
             if not action.text.strip():
                 raise ValueError('Reply text is empty')
             # No typing hold: the model interrupts only when the text contradicts the result.
-            card=dict(id=uid(),text=action.text,source=None,query=tool['query'],kind='reply')
+            group=uid()
+            card=dict(id=uid(),text=action.text,source=None,query=tool['query'],kind='reply',group=group)
             self.state['cards'].append(card)
             tool['state']='surfaced'
             self._record_dict({'action':'respond','source':alias,'text':action.text})
             self.publish('card',card)
+            # Every other answer that is ready (and was not skipped) is said in the same breath, as its
+            # lookup result; the stream records each as said so the model does not bring it up again.
+            for other in tools:
+                if other['state']=='ready' and other.get('answer','').strip():
+                    extra=dict(id=uid(),text=other['answer'],source=None,query=other['query'],kind='reply',group=group)
+                    self.state['cards'].append(extra)
+                    other['state']='surfaced'
+                    self._record_dict({'action':'respond','source':lookup_alias(tools,other['id']),'text':other['answer']})
+                    self.publish('card',extra)
             recorded.update(outcome='executed',reason='Responded')
         if any(t['state'] in ('pending','ready') for t in tools):
             self._request_followup()  # another lookup is still open: decide again (as in training)

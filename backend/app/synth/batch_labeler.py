@@ -246,6 +246,7 @@ class RoundState:
     replayed: int = 0
     windows: dict[str, WindowCtx] | None = None  # window mode: session id -> its selection state
     version: str = 'v3'  # prompt version of the labels (v4: backchannel allowed)
+    rules: str = ''  # '' = the version's rules; 'dpo' = the DPO round's timing rules (reactions may land mid-sentence)
 
     def __post_init__(self) -> None:
         if self.salt is None:
@@ -385,7 +386,7 @@ def import_round(runs: dict[str, SessionRun], labels_path: Path, state: RoundSta
             res['invalid'] += 1
             _fail(runs[sid], state, sid, pend, 'action is not a well-formed JSON action', res)
             continue
-        problems = check_point(pend.stream_text, action, state.version)
+        problems = check_point(pend.stream_text, action, state.version, rules=state.rules)
         if problems:
             res['failed_checks'] += 1
             _fail(runs[sid], state, sid, pend, '; '.join(problems), res)
@@ -424,7 +425,7 @@ _ROUND = re.compile(r'round_(\d+)\.jsonl$')
 def drive(runs: dict[str, SessionRun], work_dir: Path, labeler_hook: Callable[[Path], Path | None],
           max_items: int = 40, max_rounds: int = 10_000, ask_rates: AskRates | None = None,
           seed: int = 0, resume: bool = False, windows: dict[str, WindowCtx] | None = None,
-          version: str = 'v3') -> dict:
+          version: str = 'v3', rules: str = '') -> dict:
     """Run rounds until every session is finished. `labeler_hook(round_file) -> labels_file`.
 
     `ask_rates=None` asks every point; otherwise `select_point` picks the asked subset and the rest
@@ -445,7 +446,7 @@ def drive(runs: dict[str, SessionRun], work_dir: Path, labeler_hook: Callable[[P
         raise FileExistsError(f'{work_dir} holds round files or {ANSWERS} from an earlier run; pass resume=True '
                               '(--resume) to continue it, or use a new work dir')
     state = RoundState(seed=seed, rates=ask_rates if ask_rates is not None else AskRates.everything(),
-                       answers_path=log, stored=stored, windows=windows, version=version)
+                       answers_path=log, stored=stored, windows=windows, version=version, rules=rules)
     log.touch()
     first = max(done, default=0)
     if resume and first and not (work_dir / f'round_{first:03d}.imported').exists():

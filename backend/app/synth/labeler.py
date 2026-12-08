@@ -101,10 +101,45 @@ skip > respond > delegate > backchannel > mark (all unmarked targets, in one act
 assert TEACHER_RULES_V4 != TEACHER_RULES
 
 
+# DPO round (plan 2026-12-02): the user's rulings on timing. The model's prompt is unchanged (v4); only the gold
+# actions differ: speaking follows relevance rather than a pause, and reactions may land mid-sentence.
+TEACHER_RULES_DPO = TEACHER_RULES_V4
+for _old, _new in (
+    ("- `respond` ({\"action\": \"respond\", \"source\": \"lookup_0\", \"text\": \"<reply>\"}) when an open delegate has a ready result "
+     "that answers its request, its need still stands, and the latest user event is state=paused (tool events do not count).",
+     "- `respond` ({\"action\": \"respond\", \"source\": \"lookup_0\", \"text\": \"<reply>\"}) when an open delegate has a ready result "
+     "that answers its request and the user probably still needs it: they are still on that topic (typing about it, pausing on it, "
+     "or asking follow-ups about it). Do not wait for a pause: respond at the first clause or sentence end, comma or pause after "
+     "the result arrives (the result's own tool event counts when the user is mid-thought on that topic). When several results are "
+     "ready, respond to the one the user is most on now; the app says the other ready ones in the same breath."),
+    ("- Hold: when a ready result's need still stands but the latest user event is state=active, the answer is `idle`; respond at a later pause.\n"
+     "- Interrupt exception: respond while state=active only when what the user is writing right now directly contradicts the ready "
+     "result (they state a different fact than the result gives).",
+     "- Moved on: when the user has clearly switched to a different topic and no longer needs a ready result, `skip` it "
+     "(reason \"user moved on\") instead of bringing it up. Hold (idle) only mid-word or mid-clause right before the topic's "
+     "sentence ends."),
+    ("- When: only at a boundary (the latest user chunk ends a clause or sentence, or a line) or at a pause; never mid-clause. "
+     "Interrupt (react while state=active) when a payoff is complete: a punchline, a reveal, a shocking line that just ended. "
+     "Hold (idle while state=active) when the moment is still building: a joke's setup, a sad story still unfolding, an argument in "
+     "progress; react at the next pause if the reaction still fits.",
+     "- When: as soon as the moment lands, wherever that is: a sentence or clause end, a comma, or mid-sentence right after the "
+     "words that carry it (\"and then the brakes failed\" just typed). Do not wait for a pause when the moment is already clear. "
+     "Hold (idle) while the moment is still building: a joke's setup (react at the punchline, the moment it is typed), a story whose "
+     "point has not come yet. Level 2 moments deserve a reaction as much as level 3 ones."),
+    ("- Sensitive writing (a death, a loss, illness, fear for someone, a breakup): react with empathy at a pause only, never "
+     "interrupting, sadness or fear at level 2 (3 for grief), gentle text; a mild letdown stays idle, never jokey.",
+     "- Sadness and sensitive writing (a death, a loss, illness, fear for someone, a breakup): wait until the sentence ends or the "
+     "user pauses, never mid-sentence; sadness or fear at level 2 (3 for grief), gentle text; a mild letdown stays idle, never jokey."),
+):
+    assert _old in TEACHER_RULES_DPO, _old[:60]
+    TEACHER_RULES_DPO = TEACHER_RULES_DPO.replace(_old, _new)
+
+
 # Stamped into every points/eval row (`rules_hash`): the contract fingerprint does not cover these
 # rules, so build_sft uses it to refuse mixing labels made under different rules.
 TEACHER_RULES_HASH = hashlib.sha256(TEACHER_RULES.encode()).hexdigest()[:16]
 TEACHER_RULES_V4_HASH = hashlib.sha256(TEACHER_RULES_V4.encode()).hexdigest()[:16]
+TEACHER_RULES_DPO_HASH = hashlib.sha256(TEACHER_RULES_DPO.encode()).hexdigest()[:16]
 
 
 def rules_for(version: str) -> str:

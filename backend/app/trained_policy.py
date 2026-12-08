@@ -230,6 +230,28 @@ class TrainedTransport(TinkerTransport):
             raise ValueError('Action completion was truncated')
         return text
 
+    async def complete_from(self, prefix: list[int], head: str) -> str:
+        """The full JSON action, generated with `head` (the text after the prefill) already written."""
+        head_tokens = self.tokenizer.encode(head, add_special_tokens=False)
+        text, _, stop_reason, _ = await complete_action(self, self.tokenizer, prefix, head_tokens, self.stop_ids)
+        if stop_reason != 'stop':
+            raise ValueError('Action completion was truncated')
+        return text
+
+
+def speak_without_text(text: str) -> str | None:
+    """The source of a speak (respond) the model wrote without its reply, the way past speaks appear in its
+    prompt (`{"action": "respond", "source": "lookup_7"}`); None for anything else."""
+    m = re.search(r'\{.*\}', text or '', flags=re.DOTALL)
+    try:
+        raw = json.loads(m.group(0)) if m else None
+    except json.JSONDecodeError:
+        return None
+    if isinstance(raw, dict) and raw.get('action') == 'respond' and 'text' not in raw \
+            and isinstance(raw.get('source'), str) and re.fullmatch(r'lookup_\d+', raw['source']):
+        return raw['source']
+    return None
+
 
 # --- Policy ----------------------------------------------------------------------
 
@@ -308,6 +330,13 @@ class TrainedPolicy:
                 if parsed is None or parsed['action'] != name:
                     text = await self.transport.complete(prefix, name)
                     parsed = self._parse(text, tools)
+                    source = speak_without_text(text) if parsed is None and name == 'respond' else None
+                    if source and hasattr(self.transport, 'complete_from'):
+                        # A speak copied from the prompt's history lines carries no reply: ask once more
+                        # with the reply's opening already written, so the model only has to fill it in.
+                        log_unparsed(name, text)
+                        text = await self.transport.complete_from(prefix, f'respond", "source": "{source}", "text": "')
+                        parsed = self._parse(text, tools)
                     if parsed is None:
                         log_unparsed(name, text)
                         raise ValueError('Model output is not a valid action')

@@ -147,6 +147,7 @@ class SessionRun:
         self._pending: tuple[PendingPoint, float, int] | None = None  # (point, latency, skipped_ahead)
         self._tool_n = 0
         self._open: set[str] = set()  # v3: delegates not yet skipped or responded
+        self._ready: dict[str, str] = {}  # v3: delegates whose result arrived -> result text
         self._used_scripts: set[int] = set()  # v3: indices of scripts already scheduled
         self._followups_left = FOLLOWUP_CAP  # follow-ups still allowed in a row
         self._followup_due = False  # a mark was just recorded and the stream has not moved since
@@ -217,6 +218,8 @@ class SessionRun:
                     self._push(_ms(t + 0.25), 1, payload)  # not yet: wait for the text (delivered anyway at the end)
                     continue
                 self._sb.add_tool_result(tool_id, script.result_text, script.status, at=t)
+                if script.status == 'lookup_ready':
+                    self._ready[tool_id] = script.result_text
                 self._moved('tool')  # a tool result also resets the follow-up chain
         while self._next_snap < len(self._snaps) and _ms(self._snaps[self._next_snap].at) <= t:
             snap = self._snaps[self._next_snap]
@@ -273,6 +276,13 @@ class SessionRun:
         self._sb.record_action(action)
         if kind in ('skip', 'respond'):
             self._open.discard(action.get('source'))
+        if kind == 'respond':
+            # As in the app: every other open delegate with a ready result is said in the same breath (its
+            # result text as the reply), so the stream shows each of them as answered.
+            for other in sorted(self._open & set(self._ready), key=lambda x: int(x.split('_')[1])):
+                self._sb.record_action({'action': 'respond', 'source': other, 'text': self._ready[other]})
+                self._open.discard(other)
+        if kind in ('skip', 'respond'):
             if self._open and self._followups_left > 0:  # another delegate is still open: decide again
                 self._followups_left -= 1
                 self._followup_due = True

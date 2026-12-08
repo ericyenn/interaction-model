@@ -183,6 +183,7 @@ class Card(Model):
     kind: str = ''  # 'reply' or 'backchannel' (v4: one utterance type, so a single live voice is a UI change later)
     emotion: str = ''
     level: int | None = None
+    group: str = ''  # cards said together (a speak plus the other waiting answers) share a group
 
 
 class SessionRecord(Model):

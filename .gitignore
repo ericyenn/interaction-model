@@ -29,6 +29,10 @@ test-results/
 !/data/synth/v3/*.sh
 !/data/synth/v4/*.py
 !/data/synth/v4/*.sh
+!/data/synth/dpo/*.py
+!/data/synth/dpo/*.sh
+!/data/synth/dpo/exclude.json
+!/data/synth/dpo/approved_jokes_horror.json
 # The backend's local session database (INTERACTION_DB=data/playground.sqlite resolves under backend/)
 backend/data/
 /runs/

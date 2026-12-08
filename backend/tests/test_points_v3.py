@@ -84,3 +84,22 @@ def test_v3_two_delegates_skip_one():
 def test_v3_fingerprint_differs_from_v2():
     assert contract_fingerprint('v3') != contract_fingerprint()
     assert contract_fingerprint() == contract_fingerprint('v2')
+
+
+def test_respond_also_says_every_other_ready_result_like_the_app():
+    da = first_time(lambda p: 'abbey road' in p.stream_text)
+    db = first_time(lambda p: 'eiffel' in p.stream_text)
+    sp = first_time(lambda p: 'tool_id=lookup_0>' in p.stream_text and 'tool_id=lookup_1>' in p.stream_text)
+
+    def lab(p):
+        if da(p):
+            return {'action': 'delegate', 'task': 'Abbey Road album release year'}
+        if db(p):
+            return {'action': 'delegate', 'task': 'height of the Eiffel Tower'}
+        if sp(p):
+            return {'action': 'respond', 'source': 'lookup_0', 'text': 'abbey road came out in 1969'}
+        return {'action': 'idle'}
+    slow_a = ToolScript('abbey road', 'Abbey Road was released in 1969.', 'lookup_ready', 25.0)
+    text = drive(lab, [slow_a, EIFFEL], )[-1].stream_text
+    assert '{"action": "respond", "source": "lookup_0"}' in text
+    assert '{"action": "respond", "source": "lookup_1"}' in text  # said in the same breath, as the app does

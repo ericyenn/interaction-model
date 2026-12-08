@@ -72,8 +72,12 @@ _PRIOR_LINE = re.compile(r'<assistant_action after=(?P<after>\d+)>(?P<action>.*?
 _BOUNDARY_END = re.compile(r'[.!?;:\u2026]["\'\u201d\u2019)\]]*$')
 
 
-def at_boundary(stream_text: str) -> bool:
-    """The latest user event ends a clause, sentence or line, or is a pause (v4: where a reaction may land)."""
+_COMMA_END = re.compile(r',["\'\u201d\u2019)\]]*$')
+
+
+def at_boundary(stream_text: str, commas: bool = False) -> bool:
+    """The latest user event ends a clause, sentence or line, or is a pause (v4: where a reaction may land);
+    with `commas`, a chunk ending in a comma counts too (the DPO round's ask points)."""
     users = list(_USER_EVENT.finditer(_before_current_text(stream_text)))
     if not users:
         return False
@@ -82,7 +86,8 @@ def at_boundary(stream_text: str) -> bool:
         return True
     raw = last.group('text')
     current = current_text_of(stream_text)
-    return bool(_BOUNDARY_END.search(raw.rstrip())) or current.endswith('\n') or raw.endswith('\n')
+    return bool(_BOUNDARY_END.search(raw.rstrip())) or current.endswith('\n') or raw.endswith('\n') \
+        or (commas and bool(_COMMA_END.search(raw.rstrip())))
 
 
 def _last_backchannel(stream_text: str) -> tuple[int, dict] | None:
@@ -97,12 +102,12 @@ def _last_backchannel(stream_text: str) -> tuple[int, dict] | None:
     return found
 
 
-def _check_backchannel(action: dict, stream_text: str) -> list[str]:
+def _check_backchannel(action: dict, stream_text: str, rules: str = 'v4') -> list[str]:
     if not valid_backchannel(action):
         return [f'backchannel needs emotion in {", ".join(EMOTIONS)}, an integer level 2 or 3 (level 1 moments are idle), and a text of 1 to '
                 f'{MAX_BACKCHANNEL_WORDS} words']
     problems = []
-    if not at_boundary(stream_text):
+    if rules != 'dpo' and not at_boundary(stream_text):  # the DPO round lets a reaction land mid-sentence
         problems.append('backchannel only at a boundary (the latest chunk ends a clause or sentence) or a pause; '
                         'this point is mid-clause: idle')
     last = _last_backchannel(stream_text)
@@ -114,8 +119,9 @@ def _check_backchannel(action: dict, stream_text: str) -> list[str]:
     return problems
 
 
-def check_point(stream_text: str, action: dict, version: str = 'v3') -> list[str]:
-    """Problems with `action` as the label for `stream_text` (v3 or v4 rules); an empty list means it is valid."""
+def check_point(stream_text: str, action: dict, version: str = 'v3', rules: str = '') -> list[str]:
+    """Problems with `action` as the label for `stream_text` (v3 or v4 rules; `rules='dpo'` for the DPO round's
+    timing rules); an empty list means it is valid."""
     if not isinstance(action, dict):
         return ['action is not an object']
     kind = action.get('action')
@@ -134,7 +140,7 @@ def check_point(stream_text: str, action: dict, version: str = 'v3') -> list[str
     if extras:
         problems.append(f'{kind} has extra keys: {", ".join(extras)} (remove them)')
     if kind == 'backchannel':
-        problems += _check_backchannel(action, stream_text)
+        problems += _check_backchannel(action, stream_text, rules)
     elif kind == 'mark':
         problems += _check_mark(action, text, prior)
     elif kind == 'delegate':

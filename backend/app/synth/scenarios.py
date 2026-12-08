@@ -109,6 +109,8 @@ def validate_scenario(s: Scenario) -> list[str]:
     elif s.category == 'v4_reaction':
         if s.instruction or s.tools:
             p.append('v4_reaction scenarios carry no instruction and no tools')
+    elif s.category == 'dpo':
+        pass  # DPO round (plan 2026-12-02): reaction texts, lookup sessions and joined long/mixed sessions
     elif s.category not in COVERAGE:
         p.append(f'unknown category {s.category!r}')
     if not s.text or not s.text.strip():
